@@ -21,6 +21,9 @@ from typing import Any
 
 import pytest
 from fastmcp import Client
+from lares_diagnostics_engine.deviation import plane_expected_kwh
+from lares_diagnostics_engine.plane_irradiance import Sky
+from lares_diagnostics_engine.site import Location, Plane
 from testcontainers.postgres import PostgresContainer
 
 from lares_mcp_bridge import server
@@ -65,9 +68,7 @@ _ROOM = {
     "target": {"per_room": True, "name": "Climate.{entity}.Anomaly"},
 }
 
-_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-
-# The site's one plane, West: 6.4 kWp on inverter 1.
+# The site's one plane, West: 6.4 kWp on inverter 1, which delivers 3.7 kW.
 _YIELD = {
     "name": "candidate_pv",
     "sentence": "Eine Dachfläche hat über 5 Tage im Schnitt zu wenig erzeugt.",
@@ -80,12 +81,31 @@ _YIELD = {
         "min_shortfall_pct": 15,
         "min_expected_kwh": 7.5,
     },
-    "references": {"West": {"performance_ratio": dict.fromkeys(_MONTHS, 0.5)}},
+    "references": {"West": {"performance_ratio": 0.75}},
     "target": {"ga": "15/4/11"},
 }
 
 _D0 = datetime(2026, 6, 1, tzinfo=UTC)
 _DAY = timedelta(days=1)
+
+# Ten hours of even overcast and a night: global and diffuse 400 W/m², no
+# beam. What a healthy plane makes of such a day is the engine's to say — its
+# own tests hold that number — and here it only sets the counter.
+_OVERCAST_W_M2 = 400.0
+_HEALTHY_KWH = plane_expected_kwh(
+    [
+        (
+            _D0 + timedelta(hours=hour),
+            Sky(ghi=_OVERCAST_W_M2, dni=0.0, dhi=_OVERCAST_W_M2)
+            if 6 <= hour < 16
+            else Sky(ghi=0.0, dni=0.0, dhi=0.0),
+        )
+        for hour in range(24)
+    ],
+    plane=Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.4, ac_limit_kw=3.7),
+    location=Location(latitude=50.0, longitude=6.0),
+    performance_ratio=0.75,
+)[_D0]
 
 
 @pytest.fixture(scope="module")
@@ -93,8 +113,8 @@ def short_plane(timescaledb_container: PostgresContainer) -> Iterator[None]:
     """Fourteen days of the west plane, at half its expectation from day 4 on.
 
     The satellite holds the first twelve days completely: ten hours of
-    1 000 W/m² each, 10 kWh/m², which 6.4 kWp at a ratio of 0.5 turn into an
-    expected 32 kWh. The counter closes at noon and in the evening.
+    overcast each, of which a healthy plane makes `_HEALTHY_KWH`. The
+    counter closes at noon and in the evening.
     """
     conn = connect(timescaledb_container)
     try:
@@ -102,23 +122,28 @@ def short_plane(timescaledb_container: PostgresContainer) -> Iterator[None]:
             """
             CREATE TABLE satellite_radiation (
                 time       TIMESTAMPTZ      NOT NULL,
-                plane      TEXT             NOT NULL,
                 model      TEXT             NOT NULL,
-                gti_w_m2   DOUBLE PRECISION NOT NULL,
+                ghi_w_m2   DOUBLE PRECISION NOT NULL,
+                dni_w_m2   DOUBLE PRECISION NOT NULL,
+                dhi_w_m2   DOUBLE PRECISION NOT NULL,
                 created_at TIMESTAMPTZ      NOT NULL DEFAULT now(),
-                PRIMARY KEY (time, plane, model)
+                PRIMARY KEY (time, model)
             )
             """
         )
         conn.execute("SELECT create_hypertable('satellite_radiation', by_range('time'))")
         conn.execute(
             """
-            INSERT INTO satellite_radiation (time, plane, model, gti_w_m2)
-            SELECT %(d0)s + make_interval(days => d, hours => h), 'West', 'eumetsat_sarah3',
-                   CASE WHEN h >= 6 AND h < 16 THEN 1000 ELSE 0 END
-            FROM generate_series(0, 11) AS d, generate_series(0, 23) AS h
+            INSERT INTO satellite_radiation (time, model, ghi_w_m2, dni_w_m2, dhi_w_m2)
+            SELECT %(d0)s + make_interval(days => d, hours => h), 'eumetsat_sarah3',
+                   light, 0, light
+            FROM generate_series(0, 11) AS d,
+                 generate_series(0, 23) AS h,
+                 LATERAL (
+                     SELECT CASE WHEN h >= 6 AND h < 16 THEN %(light)s ELSE 0 END
+                 ) AS sky (light)
             """,
-            {"d0": _D0},
+            {"d0": _D0, "light": _OVERCAST_W_M2},
         )
         # In production an hourly aggregate; the engine reads these three columns.
         conn.execute(
@@ -134,10 +159,10 @@ def short_plane(timescaledb_container: PostgresContainer) -> Iterator[None]:
             """
             INSERT INTO solaredge_inverter_1h (bucket, inverter_id, energytotal_last)
             SELECT %(d0)s + make_interval(days => d, hours => h), 1,
-                   1000.0 * (32 * least(d, 3) + 16 * greatest(d - 3, 0) + 32)
+                   1000.0 * %(kwh)s * (least(d, 3) + 0.5 * greatest(d - 3, 0) + 1)
             FROM generate_series(-1, 13) AS d, (VALUES (12), (19)) AS close (h)
             """,
-            {"d0": _D0},
+            {"d0": _D0, "kwh": _HEALTHY_KWH},
         )
         yield
     finally:

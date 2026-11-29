@@ -9,6 +9,7 @@ pv:
       tilt: 17
       azimuth: 129
       kwp: 6.4
+      ac_limit_kw: 3.7
 rooms:
   GF.Kitchen:
     temperature: "Sensor.GF.Kitchen.Temperature"
