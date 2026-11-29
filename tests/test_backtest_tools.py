@@ -6,13 +6,17 @@ reading the container's `knx_1h` and `ga_catalog` over the bridge's read
 role. The scenario is the engine's own silence case: two power channels
 reported every hour for a week and then fell quiet six hours before the
 aggregate's newest bucket, so each has been silent six times its usual pause.
+
+The daily-yield candidate is the one measurement that needs the site for more
+than a name: the plane's inverter and its kWp come from the site file, the
+satellite series and the inverter's counter from the container.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -60,6 +64,86 @@ _ROOM = {
     "rooms": {"GF.Attic": {"min_gap_k": 1.0}},
     "target": {"per_room": True, "name": "Climate.{entity}.Anomaly"},
 }
+
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+# The site's one plane, West: 6.4 kWp on inverter 1.
+_YIELD = {
+    "name": "candidate_pv",
+    "sentence": "Eine Dachfläche hat über 5 Tage im Schnitt zu wenig erzeugt.",
+    "unit": "× des erlaubten Fehlbetrags",
+    "kind": "deviation",
+    "expectation": "satellite_radiation",
+    "parameters": {
+        "window_days": 5,
+        "min_window_fraction": 0.8,
+        "min_shortfall_pct": 15,
+        "min_expected_kwh": 7.5,
+    },
+    "references": {"West": {"performance_ratio": dict.fromkeys(_MONTHS, 0.5)}},
+    "target": {"ga": "15/4/11"},
+}
+
+_D0 = datetime(2026, 6, 1, tzinfo=UTC)
+_DAY = timedelta(days=1)
+
+
+@pytest.fixture(scope="module")
+def short_plane(timescaledb_container: PostgresContainer) -> Iterator[None]:
+    """Fourteen days of the west plane, at half its expectation from day 4 on.
+
+    The satellite holds the first twelve days completely: ten hours of
+    1 000 W/m² each, 10 kWh/m², which 6.4 kWp at a ratio of 0.5 turn into an
+    expected 32 kWh. The counter closes at noon and in the evening.
+    """
+    conn = connect(timescaledb_container)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE satellite_radiation (
+                time       TIMESTAMPTZ      NOT NULL,
+                plane      TEXT             NOT NULL,
+                model      TEXT             NOT NULL,
+                gti_w_m2   DOUBLE PRECISION NOT NULL,
+                created_at TIMESTAMPTZ      NOT NULL DEFAULT now(),
+                PRIMARY KEY (time, plane, model)
+            )
+            """
+        )
+        conn.execute("SELECT create_hypertable('satellite_radiation', by_range('time'))")
+        conn.execute(
+            """
+            INSERT INTO satellite_radiation (time, plane, model, gti_w_m2)
+            SELECT %(d0)s + make_interval(days => d, hours => h), 'West', 'eumetsat_sarah3',
+                   CASE WHEN h >= 6 AND h < 16 THEN 1000 ELSE 0 END
+            FROM generate_series(0, 11) AS d, generate_series(0, 23) AS h
+            """,
+            {"d0": _D0},
+        )
+        # In production an hourly aggregate; the engine reads these three columns.
+        conn.execute(
+            """
+            CREATE TABLE solaredge_inverter_1h (
+                bucket           TIMESTAMPTZ NOT NULL,
+                inverter_id      SMALLINT    NOT NULL,
+                energytotal_last DOUBLE PRECISION
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO solaredge_inverter_1h (bucket, inverter_id, energytotal_last)
+            SELECT %(d0)s + make_interval(days => d, hours => h), 1,
+                   1000.0 * (32 * least(d, 3) + 16 * greatest(d - 3, 0) + 32)
+            FROM generate_series(-1, 13) AS d, (VALUES (12), (19)) AS close (h)
+            """,
+            {"d0": _D0},
+        )
+        yield
+    finally:
+        conn.execute("DROP TABLE IF EXISTS satellite_radiation")
+        conn.execute("DROP TABLE IF EXISTS solaredge_inverter_1h")
+        conn.close()
 
 
 @pytest.fixture(scope="module")
@@ -150,6 +234,28 @@ async def test_the_list_is_cut_to_the_limit_and_says_so(
     assert [e["subject"] for e in result["episodes"]] == ["1/3/10"]
 
 
+async def test_a_daily_yield_candidate_is_judged_on_the_sites_plane(
+    db_pool: None, short_plane: None
+) -> None:
+    result = await _backtest(candidate=_YIELD, weeks=2)
+
+    assert result["kind"] == "deviation"
+    # The newest day both sides know completely is the satellite's twelfth.
+    assert datetime.fromisoformat(result["frontier"]) == _D0 + 11 * _DAY
+    assert result["measured"]["expectation"] == "satellite_radiation"
+    assert result["measured"]["subjects"]["west"] == {
+        "judged_days": 12,
+        "mean_shortfall_pct": 50.0,
+        "short_since": (_D0 + 5 * _DAY).isoformat(),
+    }
+    (episode,) = result["episodes"]
+    assert (episode["subject"], episode["label"]) == ("west", "West")
+    # Halved from day 4: one day in five is 10 %, the second makes it 20 %.
+    assert datetime.fromisoformat(episode["started_at"]) == _D0 + 5 * _DAY
+    assert episode["ended_at"] is None
+    assert episode["peak_score"] == pytest.approx(50.0 / 15.0)
+
+
 @pytest.mark.parametrize(
     ("candidate", "weeks", "reason"),
     [
@@ -159,8 +265,21 @@ async def test_the_list_is_cut_to_the_limit_and_says_so(
         ({**_SILENCE, "target": {"ga": "0/0/230"}}, 1, "per_main_group"),
         (_EXTERNAL, 1, "Basalte"),
         (_ROOM, 1, "'GF.Attic' is not a room of the site"),
+        (
+            {**_YIELD, "references": {"Ost": _YIELD["references"]["West"]}},  # type: ignore[index]
+            1,
+            "'Ost' is not a plane of the site",
+        ),
     ],
-    ids=["schema", "past-history", "under-a-week", "target-form", "external", "unknown-room"],
+    ids=[
+        "schema",
+        "past-history",
+        "under-a-week",
+        "target-form",
+        "external",
+        "unknown-room",
+        "unknown-plane",
+    ],
 )
 async def test_what_cannot_be_measured_is_refused_in_the_engines_words(
     db_pool: None, candidate: dict[str, Any], weeks: int, reason: str
