@@ -6,7 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import psycopg
-from testcontainers.postgres import PostgresContainer
+from testcontainers.core.container import DockerContainer
 
 # lares-agent-trigger as the bridge reaches it: the in-cluster URL and the key
 # both pods share, answered by a respx mock.
@@ -20,7 +20,7 @@ GATEWAY_KEY = "g" * 40
 SITE_FILE = str(Path(__file__).parent / "data" / "site.yaml")
 
 
-def connect(container: PostgresContainer) -> psycopg.Connection:
+def connect(container: DockerContainer) -> psycopg.Connection:
     """Open an autocommit connection to the running testcontainer."""
     return psycopg.connect(
         host=container.get_container_host_ip(),

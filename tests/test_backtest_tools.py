@@ -24,7 +24,7 @@ from fastmcp import Client
 from lares_diagnostics_engine.deviation import plane_expected_kwh
 from lares_diagnostics_engine.plane_irradiance import Sky
 from lares_diagnostics_engine.site import Location, Plane
-from testcontainers.postgres import PostgresContainer
+from testcontainers.core.container import DockerContainer
 
 from lares_mcp_bridge import server
 from lares_mcp_bridge.config import Settings
@@ -109,7 +109,7 @@ _HEALTHY_KWH = plane_expected_kwh(
 
 
 @pytest.fixture(scope="module")
-def short_plane(timescaledb_container: PostgresContainer) -> Iterator[None]:
+def short_plane(timescaledb_container: DockerContainer) -> Iterator[None]:
     """Fourteen days of the west plane, at half its expectation from day 4 on.
 
     The satellite holds the first twelve days completely: ten hours of
@@ -172,7 +172,7 @@ def short_plane(timescaledb_container: PostgresContainer) -> Iterator[None]:
 
 
 @pytest.fixture(scope="module")
-def quiet_channels(timescaledb_container: PostgresContainer) -> Iterator[datetime]:
+def quiet_channels(timescaledb_container: DockerContainer) -> Iterator[datetime]:
     """Seed the two quiet channels and yield the aggregate's newest bucket; removed after."""
     conn = connect(timescaledb_container)
     try:

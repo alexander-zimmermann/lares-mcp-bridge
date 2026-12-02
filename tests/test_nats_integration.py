@@ -16,20 +16,26 @@ import nats as natslib
 import pytest
 import pytest_asyncio
 from testcontainers.core.container import DockerContainer
-from testcontainers.core.waiting_utils import wait_for_logs
+from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 
 from lares_mcp_bridge import nats as nats_module
 from lares_mcp_bridge.config import Settings
 
 from .support import GATEWAY_KEY, SITE_FILE
 
+NATS_IMAGE = "nats:2.10-alpine"
+
 
 @pytest.fixture(scope="module")
 def nats_url() -> Iterator[str]:
-    container = DockerContainer("nats:2.10-alpine").with_command("-js").with_exposed_ports(4222)
+    container = (
+        DockerContainer(NATS_IMAGE)
+        .with_command("-js")
+        .with_exposed_ports(4222)
+        .waiting_for(LogMessageWaitStrategy("Server is ready"))
+    )
     container.start()
     try:
-        wait_for_logs(container, "Server is ready")
         host = container.get_container_host_ip()
         port = container.get_exposed_port(4222)
         yield f"nats://{host}:{port}"

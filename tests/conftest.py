@@ -16,7 +16,8 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from testcontainers.postgres import PostgresContainer
+from testcontainers.core.container import DockerContainer
+from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 
 from lares_mcp_bridge import db, tracing
 from lares_mcp_bridge.config import Settings
@@ -56,14 +57,30 @@ def _fresh_sources_cache() -> None:
     sources.invalidate_cache()
 
 
-# TimescaleDB image with the extension preinstalled.
-TIMESCALEDB_IMAGE = "timescale/timescaledb:latest-pg17"
+# The image timescaledb-db runs in lares, so the tests see the same Postgres and TimescaleDB
+TIMESCALEDB_IMAGE = "ghcr.io/alexander-zimmermann/cnpg-postgres-timescaledb:18.7-ts2.26-tk"
+# The CNPG image has no entrypoint, so the container sets up role test and database homelab
+POSTGRES_START = " && ".join(
+    [
+        # UTF8 with locale C, as CNPG creates homelab
+        "initdb -D /tmp/pg -U test --pwfile=<(echo test) --encoding=UTF8 --locale=C"
+        " --auth-local=trust --auth-host=scram-sha-256 >/dev/null",
+        "echo 'host all all all scram-sha-256' >> /tmp/pg/pg_hba.conf",
+        "pg_ctl -D /tmp/pg -l /tmp/setup.log -w start >/dev/null",
+        "createdb -U test homelab",
+        "pg_ctl -D /tmp/pg -w stop >/dev/null",
+        "exec postgres -D /tmp/pg -c listen_addresses='*' -c shared_preload_libraries=timescaledb",
+    ]
+)
 
 
 @pytest.fixture(scope="session")
-def timescaledb_container() -> Iterator[PostgresContainer]:
-    container = PostgresContainer(
-        TIMESCALEDB_IMAGE, username="test", password="test", dbname="homelab"
+def timescaledb_container() -> Iterator[DockerContainer]:
+    container = (
+        DockerContainer(TIMESCALEDB_IMAGE)
+        .with_command(["bash", "-c", POSTGRES_START])
+        .with_exposed_ports(5432)
+        .waiting_for(LogMessageWaitStrategy("database system is ready to accept connections"))
     )
     container.start()
     try:
@@ -850,7 +867,7 @@ def site_file() -> None:
 
 
 @pytest.fixture
-def settings(timescaledb_container: PostgresContainer) -> Settings:
+def settings(timescaledb_container: DockerContainer) -> Settings:
     os.environ.update(
         MCP_DB_HOST=timescaledb_container.get_container_host_ip(),
         MCP_DB_PORT=str(timescaledb_container.get_exposed_port(5432)),
