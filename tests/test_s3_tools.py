@@ -21,7 +21,7 @@ import pytest
 import pytest_asyncio
 from botocore.config import Config
 from testcontainers.core.container import DockerContainer
-from testcontainers.core.waiting_utils import wait_for_logs
+from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 
 from lares_mcp_bridge.config import Settings
 from lares_mcp_bridge.tools import s3
@@ -54,10 +54,10 @@ def endpoint() -> Iterator[str]:
         .with_env("RUSTFS_ACCESS_KEY", ACCESS_KEY)
         .with_env("RUSTFS_SECRET_KEY", SECRET_KEY)
         .with_exposed_ports(9000)
+        .waiting_for(LogMessageWaitStrategy("Starting"))
     )
     container.start()
     try:
-        wait_for_logs(container, "Starting")
         url = f"http://{container.get_container_host_ip()}:{container.get_exposed_port(9000)}"
         for _ in range(60):
             try:

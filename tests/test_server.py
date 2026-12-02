@@ -17,7 +17,7 @@ import structlog
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from starlette.testclient import TestClient
-from testcontainers.postgres import PostgresContainer
+from testcontainers.core.container import DockerContainer
 
 from lares_mcp_bridge import metrics as metrics_module
 from lares_mcp_bridge import server
@@ -63,7 +63,7 @@ EXPECTED_TOOLS = {
 
 
 @pytest.fixture
-def app_env(timescaledb_container: PostgresContainer, monkeypatch: pytest.MonkeyPatch) -> None:
+def app_env(timescaledb_container: DockerContainer, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MCP_DB_HOST", timescaledb_container.get_container_host_ip())
     monkeypatch.setenv("MCP_DB_PORT", str(timescaledb_container.get_exposed_port(5432)))
     monkeypatch.setenv("MCP_DB_NAME", "homelab")
