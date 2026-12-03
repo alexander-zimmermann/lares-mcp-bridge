@@ -102,7 +102,15 @@ _HEALTHY_KWH = plane_expected_kwh(
         )
         for hour in range(24)
     ],
-    plane=Plane(key="West", inverter_id=1, tilt=17.0, azimuth=129.0, kwp=6.4, ac_limit_kw=3.7),
+    plane=Plane(
+        key="West",
+        inverter_id=1,
+        inverter_serial="1234ABCD-01",
+        tilt=17.0,
+        azimuth=129.0,
+        kwp=6.4,
+        ac_limit_kw=3.7,
+    ),
     location=Location(latitude=50.0, longitude=6.0),
     performance_ratio=0.75,
 )[_D0]

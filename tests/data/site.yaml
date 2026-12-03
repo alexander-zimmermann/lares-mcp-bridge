@@ -6,6 +6,7 @@ pv:
   planes:
     West:
       inverter_id: 1
+      inverter_serial: "1234ABCD-01"
       tilt: 17
       azimuth: 129
       kwp: 6.4
