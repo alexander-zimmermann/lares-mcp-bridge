@@ -58,7 +58,7 @@ def _fresh_sources_cache() -> None:
 
 
 # The image timescaledb-db runs in lares, so the tests see the same Postgres and TimescaleDB
-TIMESCALEDB_IMAGE = "ghcr.io/alexander-zimmermann/cnpg-postgres-timescaledb:18.7-ts2.26-tk"
+TIMESCALEDB_IMAGE = "ghcr.io/alexander-zimmermann/cnpg-postgres-timescaledb:18.7-ts2.32-tk"
 # The CNPG image has no entrypoint, so the container sets up role test and database homelab
 POSTGRES_START = " && ".join(
     [
