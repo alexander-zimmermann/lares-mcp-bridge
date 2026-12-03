@@ -786,8 +786,8 @@ wheels = [
 
 [[package]]
 name = "lares-diagnostics-engine"
-version = "1.60.0"
-source = { git = "https://github.com/alexander-zimmermann/lares-diagnostics-engine?rev=v1.60.0#a746e4430644f43850c4509185ce6d86fc357b52" }
+version = "1.61.0"
+source = { git = "https://github.com/alexander-zimmermann/lares-diagnostics-engine?rev=v1.61.0#384de8aa0e42d5fbc95aa7518e646fad7fa4917d" }
 dependencies = [
     { name = "httpx" },
     { name = "jsonschema" },
@@ -846,7 +846,7 @@ requires-dist = [
     { name = "cachetools", specifier = ">=8.0.5" },
     { name = "fastmcp", specifier = ">=4.2.6" },
     { name = "httpx", specifier = ">=0.29.0" },
-    { name = "lares-diagnostics-engine", git = "https://github.com/alexander-zimmermann/lares-diagnostics-engine?rev=v1.60.0" },
+    { name = "lares-diagnostics-engine", git = "https://github.com/alexander-zimmermann/lares-diagnostics-engine?rev=v1.61.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.4.1" },
     { name = "nats-py", extras = ["nkeys"], specifier = ">=2.17.0" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.45.3" },
@@ -1020,8 +1020,8 @@ wheels = [
 
 [[package]]
 name = "nats-bridge-core"
-version = "0.11.0"
-source = { git = "https://github.com/alexander-zimmermann/nats-bridge-core?rev=v0.11.0#f3abaac21eaf5ebd5950ac3f8528ebae9bd1a395" }
+version = "0.12.0"
+source = { git = "https://github.com/alexander-zimmermann/nats-bridge-core?rev=v0.12.0#a85ddfb0116f0a675da4b2885684e3ee9d09ae02" }
 dependencies = [
     { name = "jsonschema" },
     { name = "nats-py", extra = ["nkeys"] },
