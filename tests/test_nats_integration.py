@@ -23,7 +23,7 @@ from lares_mcp_bridge.config import Settings
 
 from .support import GATEWAY_KEY, SITE_FILE
 
-NATS_IMAGE = "nats:2.10-alpine"
+NATS_IMAGE = "nats:2.15-alpine"
 
 
 @pytest.fixture(scope="module")
