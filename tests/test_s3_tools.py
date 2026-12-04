@@ -28,7 +28,7 @@ from lares_mcp_bridge.tools import s3
 
 from .support import GATEWAY_KEY, SITE_FILE
 
-RUSTFS_IMAGE = "rustfs/rustfs:1.0.0"
+RUSTFS_IMAGE = "rustfs/rustfs:1.0.7"
 ACCESS_KEY = "lares-test-access"
 SECRET_KEY = "lares-test-secret-key"
 
