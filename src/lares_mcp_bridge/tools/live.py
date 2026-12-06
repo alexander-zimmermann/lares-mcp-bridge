@@ -394,7 +394,11 @@ async def get_current_knx(
     ``reading`` for everything else (sensors, meters, diagnostics).
     ``only_active=True`` keeps only GAs whose current value is "on" (boolean
     true or a number > 0) and that report a state, never a command.
+
+    ``limit`` bounds the states returned, after every filter; ``truncated``
+    says that more matched than were returned.
     """
+    cap = db.row_cap(limit)
     where: list[sql.Composable] = []
     params: list[Any] = []
     if room is not None:
@@ -411,7 +415,7 @@ async def get_current_knx(
         "SELECT ga, name AS ga_name, room, function, dpt FROM ga_catalog{clause} ORDER BY ga"
     ).format(clause=clause)
     matched = await db.read(
-        "get_current_knx", "ga_catalog", catalog_sql, params, limit=limit, overflow="truncate"
+        "get_current_knx", "ga_catalog", catalog_sql, params, overflow="truncate"
     )
     catalog = matched.rows
 
@@ -419,6 +423,7 @@ async def get_current_knx(
     if not catalog:
         return {
             "count": 0,
+            "truncated": False,
             "filter": filter_used,
             "states": [],
             "note": "no group addresses match the filter; check room/function/name first",
@@ -449,10 +454,12 @@ async def get_current_knx(
             }
         )
 
+    returned = states[:cap]
     return {
-        "count": len(states),
+        "count": len(returned),
+        "truncated": matched.truncated or len(states) > cap,
         "filter": filter_used,
-        "states": states,
+        "states": returned,
         "note": (
             "current value per GA from NATS (last message); GAs without one are omitted; "
             "a command's value is the last order sent, the device's state is its -Status sibling"

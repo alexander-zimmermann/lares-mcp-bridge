@@ -290,6 +290,46 @@ async def test_get_current_knx_only_active(db_pool: None, monkeypatch: pytest.Mo
     assert out["states"][0]["age_seconds"] < 5
 
 
+async def test_get_current_knx_only_active_looks_past_the_limit(
+    db_pool: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The one light that is on sorts behind more lights than the limit holds.
+    _patch_last_msg(
+        monkeypatch,
+        {
+            "knx.1.2.100": _msg("knx.1.2.100", {"value": False}),
+            "knx.1.2.2": _msg("knx.1.2.2", {"value": False}),
+            "knx.1.4.0": _msg("knx.1.4.0", {"value": False}),
+            "knx.1.4.2": _msg("knx.1.4.2", {"value": True}),
+        },
+    )
+    out = await live.get_current_knx(function="Lighting", only_active=True, limit=2)
+    assert [s["ga"] for s in out["states"]] == ["1/4/2"]
+    assert out["truncated"] is False
+
+
+async def test_get_current_knx_says_when_states_were_cut(
+    db_pool: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_last_msg(
+        monkeypatch,
+        {
+            "knx.1.2.100": _msg("knx.1.2.100", {"value": True}),
+            "knx.1.2.2": _msg("knx.1.2.2", {"value": True}),
+            "knx.1.4.2": _msg("knx.1.4.2", {"value": True}),
+        },
+    )
+    out = await live.get_current_knx(function="Lighting", only_active=True, limit=2)
+    assert out["count"] == 2
+    assert [s["ga"] for s in out["states"]] == ["1/2/100", "1/2/2"]
+    assert out["truncated"] is True
+
+
+async def test_get_current_knx_rejects_a_non_positive_limit(db_pool: None) -> None:
+    with pytest.raises(ValueError, match="invalid_limit"):
+        await live.get_current_knx(function="Lighting", limit=0)
+
+
 async def test_get_current_knx_lists_all_matching(
     db_pool: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
