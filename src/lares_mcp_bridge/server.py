@@ -694,6 +694,15 @@ async def get_current_knx(
     device now) or ``reading`` (sensors, meters, diagnostics). Answer "is it
     on?" from ``status`` rows. ``only_active=True`` returns only GAs whose
     current value is "on" and that are not commands.
+
+    For "is a light on in this room / on this floor / in the house?" read the
+    collective statuses first: ``name="Beleuchtung-Status"`` with
+    ``function="Allgemein"`` gives one row per room, floor, building and
+    estate. Ask for the lamps themselves (``function="Beleuchtung"``) only to
+    name which one.
+
+    ``limit`` (default 200) bounds the states returned, after every filter;
+    ``truncated: true`` means more matched: raise ``limit`` or narrow the filter.
     """
     return await live_tools.get_current_knx(
         room=room,
