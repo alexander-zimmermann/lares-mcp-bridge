@@ -168,9 +168,11 @@ hidden too, so a catalog import in progress hides rather than shows.
   `result` is a failed fetch: the policy gateway publishes the list only while
   it holds its catalog. An empty `result` says that nothing is hidden.
 
-`backtest_fault` is not filtered: it runs the engine's own statements on a
-connection of its own, so a candidate scoped on hidden addresses reports their
-episodes. The wiki and the UniFi events carry no group address.
+`backtest_fault` runs the engine's own statements on a connection of its own,
+past the guard. The bridge holds the candidate to the visible addresses
+instead: the engine resolves its channels among them and measures no other. A
+candidate for the volume watchdog still counts every episode the engine wrote.
+The wiki and the UniFi events carry no group address.
 
 Later phases (tracked separately) add optimization advisors and
 approval-gated control.

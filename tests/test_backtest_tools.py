@@ -20,13 +20,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+import respx
 from fastmcp import Client
 from lares_diagnostics_engine.deviation import plane_expected_kwh
 from lares_diagnostics_engine.plane_irradiance import Sky
 from lares_diagnostics_engine.site import Location, Plane
 from testcontainers.core.container import DockerContainer
 
-from lares_mcp_bridge import server
+from lares_mcp_bridge import server, visibility
 from lares_mcp_bridge.config import Settings
 from lares_mcp_bridge.tools import backtest as backtest_tools
 
@@ -243,6 +244,21 @@ async def test_a_candidate_returns_the_episodes_it_would_have_produced(
         # Six hours quiet against an hourly pause: six times it, in the fault's unit.
         assert episode["peak_score"] == 6.0
         assert episode["severity"] == 1
+
+
+async def test_a_candidate_measures_no_hidden_address(
+    db_pool: None, quiet_channels: datetime, policy_gateway: respx.MockRouter
+) -> None:
+    """Both power channels are in the candidate's scope; the hidden one is not measured."""
+    policy_gateway["hidden"].respond(json={"result": {"1/3/20": "not this appliance"}})
+    await visibility.refresh()
+
+    result = await _backtest(candidate=_SILENCE, weeks=1)
+
+    assert [e["subject"] for e in result["episodes"]] == ["1/3/10"]
+    assert result["episode_count"] == 1
+    # The record counts what was measured, so it does not give the other channel away.
+    assert result["measured"]["channels"] == 1
 
 
 async def test_the_measurement_record_makes_no_episodes_readable(
