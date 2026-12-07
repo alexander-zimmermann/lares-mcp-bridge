@@ -9,6 +9,10 @@ it one on the read role, opened READ ONLY, in a worker thread.
 The engine measures a room and the plant by what the site file declares, so
 the bridge loads the file the detect-faults job runs on, once at start.
 
+The engine's statements pass no guard of the bridge's. A candidate is held to
+the visible group addresses instead: the engine resolves its channels among
+them and measures no other.
+
 Whatever the engine cannot measure it refuses with a sentence naming what to
 fix, and that sentence is the tool's error.
 """
@@ -22,7 +26,7 @@ from lares_diagnostics_engine import Backtest
 from lares_diagnostics_engine import backtest_fault as engine_backtest_fault
 from lares_diagnostics_engine.site import Site
 
-from .. import db
+from .. import db, visibility
 
 if TYPE_CHECKING:
     from ..config import Settings
@@ -42,11 +46,14 @@ async def backtest_fault(candidate: dict[str, Any], weeks: int, limit: int) -> d
     site = _site
     if site is None:
         raise RuntimeError("the site file is not loaded")
+    visible = visibility.visible_addresses()
     try:
         result = await db.blocking_read(
             "backtest_fault",
             "backtest",
-            lambda conn: engine_backtest_fault(conn, candidate, weeks=weeks, site=site),
+            lambda conn: engine_backtest_fault(
+                conn, candidate, weeks=weeks, site=site, only=visible
+            ),
         )
     except ValueError as exc:
         raise ValueError(f"backtest_refused: {exc}") from exc

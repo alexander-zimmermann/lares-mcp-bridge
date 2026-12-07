@@ -28,7 +28,7 @@ view with a ``ga`` column, plus the episodes, whose address sits in the
 subject. A statement that names one of them carries ``visible()`` once per
 source it names, or the read raises, so a forgotten filter is a failure and
 not a leak. ``blocking_read()`` cannot be guarded: the statements are the
-library's.
+library's, and its caller holds the library to the visible addresses itself.
 """
 
 from __future__ import annotations
