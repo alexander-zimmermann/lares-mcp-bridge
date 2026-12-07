@@ -792,8 +792,8 @@ wheels = [
 
 [[package]]
 name = "lares-diagnostics-engine"
-version = "1.62.0"
-source = { git = "https://github.com/alexander-zimmermann/lares-diagnostics-engine?rev=v1.62.0#a5b5a110ca7221ceec65593efa53bf61f655c6a9" }
+version = "1.63.0"
+source = { git = "https://github.com/alexander-zimmermann/lares-diagnostics-engine?rev=v1.63.0#c037e2b80efde4b0132eee0cab7071cd473e489a" }
 dependencies = [
     { name = "httpx" },
     { name = "jsonschema" },
@@ -852,7 +852,7 @@ requires-dist = [
     { name = "cachetools", specifier = ">=8.0.5" },
     { name = "fastmcp", specifier = ">=4.2.7" },
     { name = "httpx", specifier = ">=0.29.0" },
-    { name = "lares-diagnostics-engine", git = "https://github.com/alexander-zimmermann/lares-diagnostics-engine?rev=v1.62.0" },
+    { name = "lares-diagnostics-engine", git = "https://github.com/alexander-zimmermann/lares-diagnostics-engine?rev=v1.63.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.4.1" },
     { name = "nats-py", extras = ["nkeys"], specifier = ">=2.17.0" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.46.1" },
