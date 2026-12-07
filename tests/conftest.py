@@ -263,6 +263,18 @@ def _seed(conn: psycopg.Connection) -> None:
         """
     )
 
+    # A ventilation unit as production names it: one level command with its
+    # status, and a command per level whose own status extends that name.
+    conn.execute(
+        """
+        INSERT INTO ga_catalog (ga, name, room, function, dpt) VALUES
+            ('5/0/0', 'Supply.Ventilation.Level',             NULL, NULL, '5.010'),
+            ('5/0/1', 'Supply.Ventilation.Level-Status',      NULL, NULL, '5.010'),
+            ('5/0/2', 'Supply.Ventilation.Level-High',        NULL, NULL, '1.001'),
+            ('5/0/3', 'Supply.Ventilation.Level-High-Status', NULL, NULL, '1.011')
+        """
+    )
+
     # The function the policy gateway's list hides: a window contact in a room
     # that has visible channels too, and a room nothing else is in. `9/9/9`
     # writes telegrams the catalog does not know. Their telegrams are five

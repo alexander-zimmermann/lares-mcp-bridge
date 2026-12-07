@@ -1,6 +1,6 @@
 # lares-mcp-bridge
 
-A near read-only [Model Context Protocol](https://modelcontextprotocol.io) server that lets a large language model — Claude.ai, a local Ollama instance, or any other MCP-aware client — answer questions about an **IoT-enabled home**: heating, photovoltaics, EV charging, KNX bus events, room climate.
+A near read-only [Model Context Protocol](https://modelcontextprotocol.io) server that lets a large language model — Claude.ai, a local Ollama instance, or any other MCP-aware client — answer questions about an **IoT-enabled home**: heating, photovoltaics, EV charging, KNX bus events, room climate. One tool reaches a device: `write_knx` puts a value on the KNX bus, and does nothing until it is switched on (see [KNX write](#knx-write)).
 
 Instead of giving the LLM raw SQL access (brittle, hard to bound, no audit), `lares-mcp-bridge` exposes a small set of well-shaped tools backed by **TimescaleDB hypertables** plus their **continuous aggregates**. The LLM picks a tool, the server runs a parametrised query against a long-term timeseries store, and the result comes back already aggregated and capped to a token-friendly size.
 
@@ -12,7 +12,7 @@ Modern homes generate a lot of telemetry — KNX writes, smart-meter readings, h
 
 - **Discoverable** — the LLM can list data sources and inspect schemas, including a sample of JSONB keys for raw payloads.
 - **Aggregation-aware** — `list_data_sources` lists the TimescaleDB continuous aggregates next to their hypertables, so a query over a long range can name the `*_1h` aggregate and read fewer rows, faster.
-- **Read-only by construction, with one exception** — the query tools connect with a Postgres role that has `SELECT` privileges only, and there is no `execute_sql` tool. The single write is `set_verdict`, which goes through a separate pool and a role whose whole privilege is one table (`episode_verdicts`) plus two columns of the ledger (`agent_runs.verdict`, `agent_runs.verdict_at`). Leave the write credentials unset and the server is read-only outright.
+- **Read-only by construction, with one exception** — the query tools connect with a Postgres role that has `SELECT` privileges only, and there is no `execute_sql` tool. The single write to the database is `set_verdict`, which goes through a separate pool and a role whose whole privilege is one table (`episode_verdicts`) plus two columns of the ledger (`agent_runs.verdict`, `agent_runs.verdict_at`). Leave the write credentials unset and the server is read-only outright.
 - **Result-bounded** — every tool caps its output. The LLM cannot accidentally pull a year of 5-second sensor data into its context window.
 - **Pluggable** — the data source is just Postgres + TimescaleDB. There is nothing homelab-specific in the server itself; the schema discovery works on any TimescaleDB instance.
 
@@ -78,6 +78,12 @@ behind high-level questions:
 | `get_current_state(domain, identifier)`       | Last retained message for a domain (`knx`/`heating`/`dhw`/`solar`/`wallbox`) with freshness metadata.         |
 | `get_current_knx(room, function, name, …)`    | Current value per matching KNX group address with its role (status / command / reading) — answers "which lights are on right now?". |
 | `subscribe_nats(subject, duration_seconds)`   | Tails an allowlisted NATS subject for a short bounded window.                                                  |
+
+**KNX write** (one value onto the bus through [knx-nats-bridge](https://github.com/alexander-zimmermann/knx-nats-bridge); requires `MCP_NATS_ENABLED=true`, and `MCP_WRITE_KNX_MODE=execute` to send anything)
+
+| Tool                      | What it does                                                                                                  |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `write_knx(name, value)`  | Writes `value` to the group address the catalog names `name` and answers with the outcome and the previous value. In shadow mode, the default, it does everything except send. See [KNX write](#knx-write). |
 
 **Wiki** (the house's human-written references in [Wiki.js](https://js.wiki/); the reads require `MCP_WIKIJS_URL` + `MCP_WIKIJS_TOKEN_FILE`, the write additionally `MCP_WIKIJS_WRITE_TOKEN_FILE`)
 
@@ -174,8 +180,61 @@ instead: the engine resolves its channels among them and measures no other. A
 candidate for the volume watchdog still counts every episode the engine wrote.
 The wiki and the UniFi events carry no group address.
 
-Later phases (tracked separately) add optimization advisors and
-approval-gated control.
+### KNX write
+
+`write_knx(name, value)` is the one tool that makes a device act. It carries
+no rules of its own: whether a call is allowed is decided before it arrives,
+by the policy gateway on the agent gateway's route, and by a person who
+approves it in the harness. The tool is meant for a gateway route of its own
+that serves nothing else.
+
+- **The name is the catalog name.** The tool reads the address and the
+  datapoint type from the GA catalog. A name the catalog does not show,
+  hidden ones included, is refused as `unknown_name`.
+- **The value is written as given**: a boolean, a whole number or a number,
+  in the datapoint type's unit. A string is an invalid argument, never read
+  as a boolean.
+- **The previous value** is the last telegram of the `-Status` datapoint that
+  reports on the written one: `Ein/Aus-Status` for `Ein/Aus`, `Dimmen-Status`
+  for `Dimmen-Absolut`. The reply carries its `value`, `ga` and `as_of`, and an
+  undo is a second write of that value. A datapoint without such a status, a
+  scene or a pulse, has `"no state"`, and so has a status that never reported.
+- **`MCP_WRITE_KNX_MODE`** is `shadow` or `execute`; unset is `shadow`.
+  - **Shadow**: nothing is sent. The answer is the outcome `shadow` with the
+    note "allowed, not executed (shadow mode)" and the previous value.
+  - **Execute**: the tool subscribes `knx.<a>.<b>.<c>`, sends one core NATS
+    request on `knx.command.<a>.<b>.<c>` with `{"value", "dpt"}` and the
+    call's `traceparent` in the headers, and gives knx-nats-bridge 5 s to
+    answer. Accepted means queued. The tool then waits up to 10 s for a
+    telegram on the address with `source` `0.0.0`, the bridge's own, and drops
+    the subscription. A telegram that comes later changes nothing.
+
+| Outcome         | Meaning                                                                    |
+| --------------- | -------------------------------------------------------------------------- |
+| `shadow`        | shadow mode: allowed, not executed                                         |
+| `confirmed`     | accepted, and the bridge's telegram was on the bus within 10 s             |
+| `unconfirmed`   | accepted, no telegram of the bridge within 10 s                            |
+| `rejected`      | knx-nats-bridge refused the command; `reason` is its own (`tunnel_down`, …) |
+| `no_responders` | nobody listens on the command subject; nothing was sent                    |
+| `timeout`       | no answer within 5 s; whether the command was taken is not known           |
+
+Every outcome is an ordinary result, never an MCP error. The reply is
+`outcome`, `name`, `ga`, `value` and `previous_value`.
+
+**The record.** Every call of a name the catalog shows writes one log line,
+`write_knx_outcome`: `name`, `ga`, `dpt`, `value`, `previous_value`,
+`previous_ga`, `previous_at`, `outcome` and `reason`, beside the caller
+(`enduser.id`, `client_id`) and the call's `trace_id`. A write that fails on
+the way, NATS gone or the call cancelled, is an MCP error like any failure of
+the bridge; its line carries the outcome `error` and the failure as `reason`,
+because the command may have left. The tool has no metric of its own beyond
+the tool-call counter.
+
+**NATS.** Beyond what the live tools use, the bridge's key needs publish on
+`knx.command.*.*.*`. The stream that holds the telegrams must not capture the
+command subject, or JetStream answers the request before knx-nats-bridge does.
+
+Later phases (tracked separately) add optimization advisors.
 
 ## Standalone usage
 
@@ -252,6 +311,7 @@ All settings are environment variables, prefixed with `MCP_`:
 | `MCP_NATS_NKEY_SEED_FILE`            | —                           | nkey seed file for NATS auth (anonymous when unset)            |
 | `MCP_LIVE_STALE_SECONDS`             | `600`                       | Age after which cyclic live state is flagged `stale`           |
 | `MCP_SUBSCRIBE_MAX_SECONDS`          | `30`                        | Hard cap for `subscribe_nats` windows                          |
+| `MCP_WRITE_KNX_MODE`                 | `shadow`                    | `shadow`: `write_knx` sends nothing; `execute`: it writes to the bus |
 | `MCP_WIKIJS_URL`                     | —                           | Wiki.js base URL; with the token file enables the wiki tools   |
 | `MCP_WIKIJS_TOKEN_FILE`              | —                           | Read-only Wiki.js API key from a mounted file                  |
 | `MCP_WIKIJS_WRITE_TOKEN_FILE`        | —                           | Wiki.js API key with `write:pages`; enables `update_wiki_page` |
@@ -275,7 +335,7 @@ The gateway names the caller in two headers it sets itself, overwriting whatever
 
 ### Tracing
 
-With `MCP_TRACING_ENDPOINT` set, every request is one trace exported over OTLP/HTTP: FastMCP's server span (`tools/call <tool>`, continuing a `traceparent` the caller sent in `_meta`) with `enduser.id` and `lares.client_id` on it, and under it the database queries and the outgoing HTTP calls. Calls to the trigger carry `traceparent`, so a run `start_run` asks for continues the call's trace. Spans carry names and numbers, never a query's parameters or a tool's arguments; an outgoing call names its host, not its path. The readiness probe leaves no trace. New traces are kept at `MCP_TRACING_SAMPLING_RATIO`, decided by trace id; a trace that arrives sampled stays sampled. A log line inside a sampled span carries its `trace_id` and `span_id`.
+With `MCP_TRACING_ENDPOINT` set, every request is one trace exported over OTLP/HTTP: FastMCP's server span (`tools/call <tool>`, continuing a `traceparent` the caller sent in `_meta`) with `enduser.id` and `lares.client_id` on it, and under it the database queries and the outgoing HTTP calls. Calls to the trigger carry `traceparent`, so a run `start_run` asks for continues the call's trace. A write command carries it in its NATS headers, so knx-nats-bridge's handling of it continues the trace too. Spans carry names and numbers, never a query's parameters or a tool's arguments; an outgoing call names its host, not its path. The readiness probe leaves no trace. New traces are kept at `MCP_TRACING_SAMPLING_RATIO`, decided by trace id; a trace that arrives sampled stays sampled. A log line inside a sampled span carries its `trace_id` and `span_id`.
 
 ### Operational endpoints
 

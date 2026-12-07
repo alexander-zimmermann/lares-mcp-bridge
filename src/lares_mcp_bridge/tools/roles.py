@@ -34,17 +34,37 @@ def classify(names: Iterable[str], catalog_names: Iterable[str]) -> dict[str, Ro
     roles: dict[str, Role] = {}
     for name in names:
         device, _, datapoint = name.rpartition(".")
-        bases = [
-            point.removesuffix(_STATUS_SUFFIX)
-            for point in datapoints.get(device, ())
-            if point.endswith(_STATUS_SUFFIX)
-        ]
         if datapoint.endswith(_STATUS_SUFFIX):
             roles[name] = "status"
         elif datapoint.endswith(_ANOMALY_SUFFIX):
             roles[name] = "reading"
-        elif any(datapoint == base or datapoint.startswith(base + "-") for base in bases):
+        elif _status_of(datapoint, datapoints.get(device, ())) is not None:
             roles[name] = "command"
         else:
             roles[name] = "reading"
     return roles
+
+
+def status_sibling(name: str, catalog_names: Iterable[str]) -> str | None:
+    """The catalog name of the ``-Status`` datapoint that reports on the command ``name``.
+
+    None for a name that is no command: a status, a reading, or a datapoint
+    its device reports no state for, such as a scene.
+    """
+    device, _, datapoint = name.rpartition(".")
+    if datapoint.endswith((_STATUS_SUFFIX, _ANOMALY_SUFFIX)):
+        return None
+    siblings = [other.rpartition(".")[2] for other in catalog_names if device_of(other) == device]
+    status = _status_of(datapoint, siblings)
+    return None if status is None else f"{device}.{status}"
+
+
+def _status_of(datapoint: str, device_datapoints: Iterable[str]) -> str | None:
+    """The ``-Status`` datapoint of a device that reports on ``datapoint``; the closest wins."""
+    bases = [
+        point.removesuffix(_STATUS_SUFFIX)
+        for point in device_datapoints
+        if point.endswith(_STATUS_SUFFIX)
+    ]
+    reported = [base for base in bases if datapoint == base or datapoint.startswith(base + "-")]
+    return max(reported, key=len) + _STATUS_SUFFIX if reported else None

@@ -14,7 +14,8 @@ routes serves its own list. A tool refuses bad arguments with
 ``{"refused": "<reason>"}``, never as an MCP error — see
 :class:`ToolTelemetry` for why. A call that names a hidden group address is
 no refusal: the tool answers ``{"status": "hidden", "ga", "reason"}``, see
-:mod:`.visibility`.
+:mod:`.visibility`. The one tool that reaches a device is ``write_knx``,
+which sends nothing unless ``MCP_WRITE_KNX_MODE`` says ``execute``.
 
 The app is exposed via :func:`build_app` (uvicorn factory) so importing this
 module has no side effects — settings are only loaded when the app is built.
@@ -36,6 +37,7 @@ from fastmcp.server.middleware import CallNext, Middleware, MiddlewareContext
 from fastmcp.tools.base import ToolResult
 from mcp.types import CallToolRequestParams
 from opentelemetry import trace
+from pydantic import StrictBool, StrictFloat, StrictInt
 from starlette.applications import Starlette
 from starlette.middleware import Middleware as StarletteMiddleware
 from starlette.requests import Request
@@ -52,6 +54,7 @@ from .tools import backtest as backtest_tools
 from .tools import domain as domain_tools
 from .tools import episodes as episode_tools
 from .tools import forecasts as forecasts_tools
+from .tools import knx_write as knx_write_tools
 from .tools import live as live_tools
 from .tools import memory as memory_tools
 from .tools import pbs as pbs_tools
@@ -739,6 +742,48 @@ async def get_current_knx(
 
 
 @mcp.tool()
+async def write_knx(name: str, value: StrictBool | StrictInt | StrictFloat) -> dict[str, Any]:
+    """Put one value on one KNX group address: switch a light, set a dimmer
+    or a setpoint, call a scene. Only when the person asks for it.
+
+    * ``name`` — the address's catalog name, exactly as a read tool gives it
+      (``get_current_knx``, ``query_knx_events``), e.g.
+      ``"Beleuchtung.Gebäude.EG.Küche.Track.Dimmen-Absolut"``. Never guess a
+      name: one the catalog does not show is refused as ``unknown_name``.
+      Write to the command datapoint, not to its ``-Status``.
+    * ``value`` — in the unit of the datapoint type: ``true`` / ``false`` for
+      a switch, a number otherwise (percent 0–100, °C, a scene number from 1).
+
+    Every call asks the person on a card before it runs, each time; a call
+    they deny or leave unanswered never happens. A policy decides the call
+    first: a refusal names its stage and reason in ``refused``, and
+    ``status: "hidden"`` is final, do not retry under another name.
+
+    Returns ``outcome``, ``name``, ``ga``, ``value`` and ``previous_value``:
+
+    * ``shadow`` — allowed, not executed: the tool runs in shadow mode and
+      nothing was switched, as ``note`` says. Say so; do not report the write
+      as done.
+    * ``confirmed`` — the telegram was on the bus.
+    * ``unconfirmed`` — accepted, but no telegram was seen within 10 s; read
+      the state before saying it worked.
+    * ``rejected`` — not sent, with the KNX bridge's ``reason`` (e.g.
+      ``tunnel_down``, ``not_writable``).
+    * ``no_responders`` — the KNX bridge is not listening; nothing was sent.
+    * ``timeout`` — the KNX bridge did not answer within 5 s. Whether the
+      value was sent is not known: read the state before trying again.
+
+    ``previous_value`` is the state before the write, read from the
+    ``-Status`` datapoint that reports on ``name``: its ``value``, ``ga`` and
+    ``as_of``. Undo is a second call that writes that ``value`` to the same
+    ``name``. A scene or a pulse has no state to go back to: its
+    ``previous_value`` is ``"no state"``, and so is that of a status that
+    never reported.
+    """
+    return await knx_write_tools.write_knx(name, value, mode=_require_settings().write_knx_mode)
+
+
+@mcp.tool()
 async def start_run(
     use_case: str, subject: str | None = None, focus: str | None = None
 ) -> dict[str, Any]:
@@ -1082,6 +1127,7 @@ def build_app() -> Starlette:
                 pbs_enabled=_settings.pbs_enabled,
                 s3_enabled=_settings.s3_enabled,
                 trigger_enabled=_settings.trigger_enabled,
+                write_knx_mode=_settings.write_knx_mode,
                 tracing_enabled=_settings.tracing_endpoint is not None,
             )
             await stack.enter_async_context(mcp_app.lifespan(app))
