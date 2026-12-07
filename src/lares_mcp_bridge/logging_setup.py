@@ -2,6 +2,10 @@
 
 A line written inside a sampled span carries its ``trace_id`` and ``span_id``,
 so Grafana goes from a trace to its lines and back.
+
+httpx's own request lines are off: one plain line per outgoing call, with the
+whole path, and one a minute for the hidden list. The tools' own lines and
+the trace say what was called.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ def configure_logging(level: str = "INFO", fmt: Literal["json", "console"] = "js
         stream=sys.stdout,
         level=getattr(logging, level.upper(), logging.INFO),
     )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
     processors: list[structlog.types.Processor] = [
         structlog.contextvars.merge_contextvars,

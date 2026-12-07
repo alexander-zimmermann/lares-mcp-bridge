@@ -6,6 +6,8 @@ one in the TimescaleDB container.
 
 from __future__ import annotations
 
+import logging
+
 import httpx
 import pytest
 import respx
@@ -13,6 +15,7 @@ import respx
 from lares_mcp_bridge import db, visibility
 from lares_mcp_bridge import metrics as metrics_module
 from lares_mcp_bridge.config import Settings
+from lares_mcp_bridge.logging_setup import configure_logging
 
 from .support import HIDDEN_LIST, HIDDEN_REASON
 
@@ -116,3 +119,14 @@ async def test_the_bridge_starts_on_an_empty_list(
     finally:
         await visibility.close()
         await db.close_pool()
+
+
+async def test_a_refresh_writes_no_log_line(
+    db_pool: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """It runs every minute: httpx's request line would be 1 440 lines a day."""
+    configure_logging("INFO", "json")
+    with caplog.at_level(logging.INFO):
+        await visibility.refresh()
+    assert visibility.visible("14/0/1") is False  # it did fetch
+    assert [record.getMessage() for record in caplog.records if record.name == "httpx"] == []
