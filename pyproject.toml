@@ -17,7 +17,7 @@ classifiers = [
 ]
 dependencies = [
     "fastmcp>=4.2.7",
-    "uvicorn[standard]>=0.55.0",
+    "uvicorn[standard]>=0.56.0",
     "psycopg[binary,pool]>=3.3.9",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
