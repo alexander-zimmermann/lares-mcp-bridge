@@ -44,6 +44,7 @@ EXPECTED_TOOLS = {
     "get_current_state",
     "subscribe_nats",
     "get_current_knx",
+    "write_knx",
     "list_episodes",
     "get_episode",
     "list_runs",
@@ -182,6 +183,7 @@ async def test_the_tools_that_take_an_address_say_what_hidden_means() -> None:
         "query_timeseries",
         "get_episode",
         "set_verdict",
+        "write_knx",
     ):
         description = by_name[name].description or ""
         assert 'status: "hidden"' in description, name

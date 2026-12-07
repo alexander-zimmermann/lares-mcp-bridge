@@ -1,10 +1,12 @@
-"""NATS JetStream access for live "current state" reads.
+"""NATS access: live "current state" reads from JetStream, and one request with its answer.
 
 The MCP tools read the last retained message per subject straight from
 JetStream (`get_last_msg`, no consumer/ack required) — no projector, no Redis.
-This module owns a single shared connection (opened in the app lifespan, like
-the DB pool) and normalises every NATS message into a small `StateMsg` so the
-tool layer never touches nats-py types directly.
+The KNX write tool sends its write command as a core request, and listens on
+a subject while it waits for the telegram that confirms it. This module owns a
+single shared connection (opened in the app lifespan, like the DB pool) and
+normalises every NATS message into a small `StateMsg` so the tool layer never
+touches nats-py types directly.
 """
 
 from __future__ import annotations
@@ -12,15 +14,17 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 import nats
+import nats.errors
 from nats.aio.client import Client as NATSClient
 from nats.js import JetStreamContext
 from nats.js.errors import NotFoundError
+from opentelemetry import propagate
 
 from .config import Settings
 from .logging_setup import get_logger
@@ -42,7 +46,7 @@ class StateMsg:
 
     subject: str
     data: bytes
-    ts: datetime  # tz-aware UTC; JetStream stored time (or receipt time for tails)
+    ts: datetime  # tz-aware UTC; JetStream stored time, or receipt time on a subscription
 
 
 async def _on_disconnect() -> None:
@@ -136,32 +140,85 @@ async def tail(
     With ``keep``, a message is collected only when its subject passes; one
     that does not takes no place among ``max_messages``.
     """
-    nc = _require_nc()
-    queue: asyncio.Queue[Any] = asyncio.Queue()
 
-    async def _on_message(msg: Any) -> None:
-        await queue.put(msg)
+    def kept(msg: StateMsg) -> bool:
+        return keep is None or keep(msg.subject)
 
-    sub = await nc.subscribe(subject, cb=_on_message)
     out: list[StateMsg] = []
     loop = asyncio.get_running_loop()
     deadline = loop.time() + duration_s
-    try:
+    async with listen(subject) as messages:
         while len(out) < max_messages:
-            remaining = deadline - loop.time()
-            if remaining <= 0:
+            msg = await messages.first(kept, deadline - loop.time())
+            if msg is None:
                 break
+            out.append(msg)
+    return out
+
+
+class NoRespondersError(Exception):
+    """Nobody listens on the subject a request went to."""
+
+
+async def request(subject: str, data: bytes, *, timeout: float) -> bytes:
+    """Send one core request and return the reply's payload.
+
+    The current trace travels in the headers, so whoever answers continues
+    it. Raises ``NoRespondersError`` when nobody listens on ``subject`` and
+    ``TimeoutError`` when no reply came within ``timeout`` seconds.
+    """
+    nc = _require_nc()
+    headers: dict[str, str] = {}
+    propagate.inject(headers)
+    try:
+        reply = await nc.request(subject, data, timeout=timeout, headers=headers)
+    except nats.errors.NoRespondersError as exc:
+        raise NoRespondersError(subject) from exc
+    return reply.data
+
+
+class Listener:
+    """The messages a subscription opened by ``listen()`` receives."""
+
+    def __init__(self, queue: asyncio.Queue[StateMsg]) -> None:
+        self._queue = queue
+
+    async def first(self, wanted: Callable[[StateMsg], bool], timeout: float) -> StateMsg | None:
+        """The first message ``wanted`` accepts, or None when ``timeout`` seconds pass without one.
+
+        Counts from the subscription on: a message that arrived before the
+        call is still found.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while (remaining := deadline - loop.time()) > 0:
             try:
-                msg = await asyncio.wait_for(queue.get(), timeout=remaining)
-            except TimeoutError:  # nats.errors.TimeoutError subclasses the builtin
+                msg = await asyncio.wait_for(self._queue.get(), timeout=remaining)
+            except TimeoutError:
                 break
-            if keep is not None and not keep(msg.subject):
-                continue
-            out.append(StateMsg(subject=msg.subject, data=msg.data or b"", ts=datetime.now(UTC)))
+            if wanted(msg):
+                return msg
+        return None
+
+
+@contextlib.asynccontextmanager
+async def listen(subject: str) -> AsyncIterator[Listener]:
+    """Subscribe ``subject`` on core NATS for the length of the block.
+
+    What arrives after the block is dropped: the subscription ends with it.
+    """
+    nc = _require_nc()
+    queue: asyncio.Queue[StateMsg] = asyncio.Queue()
+
+    async def _on_message(msg: Any) -> None:
+        await queue.put(StateMsg(subject=msg.subject, data=msg.data or b"", ts=datetime.now(UTC)))
+
+    sub = await nc.subscribe(subject, cb=_on_message)
+    try:
+        yield Listener(queue)
     finally:
         with contextlib.suppress(Exception):
             await sub.unsubscribe()
-    return out
 
 
 def _parse_ts(value: str | datetime | None) -> datetime:

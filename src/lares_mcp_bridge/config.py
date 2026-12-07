@@ -9,6 +9,8 @@ from urllib.parse import quote
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+WriteKnxMode = Literal["shadow", "execute"]
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MCP_", env_file=".env", extra="ignore")
@@ -77,6 +79,10 @@ class Settings(BaseSettings):
     nats_nkey_seed_file: str | None = None
     live_stale_seconds: int = 600
     subscribe_max_seconds: int = 30
+
+    # The KNX write tool: in shadow mode it does everything except send, and
+    # only `execute` puts a value on the bus. Unset is shadow.
+    write_knx_mode: WriteKnxMode = "shadow"
 
     # Wiki.js: read-only page access for the wiki tools. Both must be set (one
     # alone is a config error); the API key arrives as a mounted Secret file.
