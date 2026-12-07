@@ -79,6 +79,8 @@ strict = true
 warn_return_any = true
 warn_unused_configs = true
 warn_unused_ignores = true
+# BaseInstrumentor.__new__ carries no annotations (opentelemetry-instrumentation 0.67b1), so every instrumentor's constructor is an untyped call
+untyped_calls_exclude = ["opentelemetry.instrumentation"]
 
 [[tool.mypy.overrides]]
 module = ["fastmcp", "fastmcp.*", "testcontainers.*", "nats", "nats.*"]
