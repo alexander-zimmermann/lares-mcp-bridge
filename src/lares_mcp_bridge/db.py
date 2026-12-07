@@ -22,11 +22,19 @@ the transaction opened READ ONLY.
 The caps a tool's own arguments get clamped to live here too, beside the row
 limit they belong with: ``window_days()`` for the day window every list tool
 takes, ``row_cap()`` for a row limit a tool cuts a list to itself.
+
+Both reads guard the sources that carry a group address: every table and
+view with a ``ga`` column, plus the episodes, whose address sits in the
+subject. A statement that names one of them carries ``visible()`` once per
+source it names, or the read raises, so a forgotten filter is a failure and
+not a leak. ``blocking_read()`` cannot be guarded: the statements are the
+library's.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -62,6 +70,18 @@ _read_dsn: str | None = None
 _WRITE_POOL_MAX = 2
 
 Statement = LiteralString | sql.SQL | sql.Composed
+
+# The sources with a `ga` column: read when the pool opens, and with every source listing
+_SOURCES_WITH_GA_SQL = """
+SELECT DISTINCT table_name FROM information_schema.columns
+WHERE column_name = 'ga' AND NOT starts_with(table_schema, '_timescaledb')
+"""
+# An episode's group address sits in its subject, not in a column named `ga`
+_EPISODE_SOURCES = frozenset({"episodes", "episode_view"})
+_guarded: frozenset[str] = frozenset()
+_guarded_names: re.Pattern[str] | None = None
+# What visible() ends in, and what the guard counts
+_VISIBLE_MARK: LiteralString = "/* visible */"
 
 # What happens when a result would exceed its limit: aggregation tools refuse
 # (a sum over a partial result is silently wrong), event-log tools keep the
@@ -118,6 +138,7 @@ async def init_pool(settings: Settings) -> _Pool:
     _pool = await _open_pool(settings.db_dsn, settings.db_pool_min, settings.db_pool_max)
     _row_limit = settings.query_row_limit
     _read_dsn = settings.db_dsn
+    await load_guarded_sources()
     log.info(
         "db_pool_ready",
         host=settings.db_host,
@@ -127,8 +148,50 @@ async def init_pool(settings: Settings) -> _Pool:
         pool_max=settings.db_pool_max,
         row_limit=_row_limit,
         timezone=_zone.key,
+        guarded_sources=sorted(_guarded),
     )
     return _pool
+
+
+async def load_guarded_sources() -> None:
+    """Read which sources carry a group address.
+
+    Again with every listing of the data sources, so a table created while
+    the bridge runs is guarded before a tool can name it.
+    """
+    global _guarded, _guarded_names
+    rows = await _execute(_require_pool(), "visibility", "_metadata", _SOURCES_WITH_GA_SQL, ())
+    _guarded = _EPISODE_SOURCES | {row["table_name"] for row in rows}
+    names = "|".join(re.escape(name) for name in sorted(_guarded))
+    _guarded_names = re.compile(rf"(?<!\w)(?:{names})(?!\w)")
+
+
+def guarded(source: str) -> bool:
+    """Whether ``source`` is one a statement reads only through ``visible()``."""
+    return source in _guarded
+
+
+def visible(*column: str) -> sql.Composed:
+    """The predicate a guarded source is read through: ``column`` holds a visible address.
+
+    ``column`` is the address column, qualified where the statement needs it
+    (``visible("k", "ga")``). The predicate binds one parameter in its place,
+    the list of visible addresses.
+    """
+    return sql.SQL("{column} = ANY(%s) " + _VISIBLE_MARK).format(column=sql.Identifier(*column))
+
+
+def _guard(stmt: Statement) -> None:
+    """Refuse a statement that names more guarded sources than it carries predicates."""
+    if _guarded_names is None:
+        raise RuntimeError("DB pool not initialised — call init_pool() first")
+    text = stmt if isinstance(stmt, str) else stmt.as_string()
+    named = _guarded_names.findall(text)
+    if len(named) > text.count(_VISIBLE_MARK):
+        raise RuntimeError(
+            f"unguarded_read: {', '.join(sorted(set(named)))} read without"
+            " db.visible() on every one of them"
+        )
 
 
 async def init_write_pool(settings: Settings) -> _Pool | None:
@@ -249,6 +312,7 @@ async def read(
     ``invalid_limit``. ``local`` renders datetimes in the configured zone.
     """
     pool = _require_pool()
+    _guard(stmt)
     effective = row_cap(limit)
 
     bounded = sql.SQL("{stmt} LIMIT %s").format(
@@ -274,7 +338,21 @@ async def lookup(
     room list would be a wrong answer, not a shorter one. Any bound belongs
     in the statement itself.
     """
-    return await _execute(_require_pool(), tool, table_used, stmt, params)
+    pool = _require_pool()
+    _guard(stmt)
+    return await _execute(pool, tool, table_used, stmt, params)
+
+
+async def catalog_addresses() -> frozenset[str]:
+    """Every group address the catalog knows.
+
+    The one read past the guard: the visible addresses ``visible()`` binds
+    are built from it.
+    """
+    rows = await _execute(
+        _require_pool(), "visibility", "ga_catalog", "SELECT ga FROM ga_catalog", ()
+    )
+    return frozenset(row["ga"] for row in rows)
 
 
 async def blocking_read[T](

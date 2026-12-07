@@ -7,6 +7,9 @@ rather than on the fault, so it stays possible to see *when* a fault is
 wrong: only at night, only in summer, only while the laundry runs. On a run
 it judges the output — was the answer helpful or useless.
 
+An episode on a hidden group address takes no verdict: the call answers
+``hidden``, as a read of it does.
+
 A run is judged only where the caller may read it — their own runs and the
 machines' — so a verdict never confirms that another person's run exists.
 
@@ -28,7 +31,8 @@ from typing import Any, Literal, get_args
 
 from psycopg import sql
 
-from .. import db
+from .. import db, visibility
+from . import episodes
 from .runs import SUBJECT_KEY_MATCH, SubjectKind, require_subject_kind, visible_to
 
 VerdictTarget = Literal["episode", "run"]
@@ -99,14 +103,9 @@ async def set_verdict(
 
 async def _judge_episode(*, episode_id: int, verdict: str) -> dict[str, Any]:
     """One row per episode by primary key, so a second thought replaces the first."""
-    found = await db.lookup(
-        "set_verdict",
-        "episodes",
-        "SELECT fault, subject FROM episodes WHERE id = %s",
-        (episode_id,),
-    )
-    if not found:
-        raise ValueError(f"unknown_episode: {episode_id}; call list_episodes to find a valid id")
+    episode, visible = await episodes.find("set_verdict", episode_id)
+    if not visible:
+        return visibility.hidden_answer("set_verdict", episode["entity_ref"])
 
     written = await db.write(
         "set_verdict",
@@ -120,7 +119,12 @@ async def _judge_episode(*, episode_id: int, verdict: str) -> dict[str, Any]:
         """,
         (episode_id, verdict),
     )
-    return {"target": "episode", **written[0], **found[0]}
+    return {
+        "target": "episode",
+        **written[0],
+        "fault": episode["fault"],
+        "subject": episode["subject"],
+    }
 
 
 async def _judge_run(

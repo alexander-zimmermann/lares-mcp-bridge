@@ -57,6 +57,12 @@ class Metrics:
             ["prefix"],
             registry=self.registry,
         )
+        self.read_hidden = Counter(
+            "lares_mcp_bridge_read_hidden_total",
+            "Calls that named a hidden group address and were answered with status hidden.",
+            ["tool"],
+            registry=self.registry,
+        )
 
 
 _metrics: Metrics | None = None

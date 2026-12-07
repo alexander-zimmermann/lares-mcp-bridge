@@ -138,6 +138,40 @@ run for a minute. Only the bridge's own failures — the database, NATS, a
 timeout — are errors. The outcome metric counts `ok`, `refused` and `error`
 apart.
 
+### Hidden group addresses
+
+Some group addresses are not a topic for a model: an alarm system, for one. A
+policy gateway ([Open Policy Agent](https://www.openpolicyagent.org/)) decides
+which and publishes them as a map from address to reason. The bridge reads it
+at `GET <MCP_POLICY_GATEWAY_URL>/v1/data/lares/policy/hidden`, which answers
+`{"result": {"14/1/20": "<reason>", …}}`, and shows only the addresses of the
+GA catalog that are not on that list. An address the catalog does not know is
+hidden too, so a catalog import in progress hides rather than shows.
+
+- **A list drops hidden rows without a word**: no count, no flag. That holds
+  for the KNX event log, room climate, current values, episodes, presence, a
+  wildcard subscription under `knx.`, and every query over a table with a `ga`
+  column. A room or a function whose addresses are all hidden is unknown. A
+  run on a hidden episode is in no ledger read and takes no verdict.
+- **A call that names a hidden address** answers
+  `{"status": "hidden", "ga": "…", "reason": "<the rule's reason>"}` as an
+  ordinary result: `get_current_state`, `query_knx_events` and
+  `query_timeseries` with a `ga`, `subscribe_nats` with an exact subject,
+  `get_episode` and `set_verdict` on an episode there. Each such call counts in
+  `lares_mcp_bridge_read_hidden_total{tool}` and logs one `read_hidden` line.
+- **A forgotten filter fails.** Every table and view with a `ga` column, and
+  the episodes, are guarded: a statement that reads one without the visibility
+  predicate raises instead of answering.
+- **Start and refresh.** Without its first list the bridge does not start.
+  After that it fetches list and catalog every 60 s; a refresh that fails keeps
+  the last list and logs `hidden_list_refresh_failed`. An answer without
+  `result` is a failed fetch: the policy gateway publishes the list only while
+  it holds its catalog. An empty `result` says that nothing is hidden.
+
+`backtest_fault` is not filtered: it runs the engine's own statements on a
+connection of its own, so a candidate scoped on hidden addresses reports their
+episodes. The wiki and the UniFi events carry no group address.
+
 Later phases (tracked separately) add optimization advisors and
 approval-gated control.
 
@@ -170,6 +204,8 @@ export MCP_SITE_FILE=./site.yaml
 export MCP_NATS_ENABLED=false
 # The key the gateway calls with, at least 32 characters:
 export MCP_GATEWAY_KEY=$(openssl rand -hex 32)
+# Where the hidden list is read (see "Hidden group addresses"):
+export MCP_POLICY_GATEWAY_URL=http://localhost:8181
 
 uv run lares-mcp-bridge
 # server listening on http://0.0.0.0:8080/mcp
@@ -208,6 +244,7 @@ All settings are environment variables, prefixed with `MCP_`:
 | `MCP_METRICS_PORT`                   | `9090`                      | Prometheus `/metrics` port                                     |
 | `MCP_GATEWAY_KEY`                    | _required_                  | The key the gateway calls with, at least 32 characters         |
 | `MCP_GATEWAY_KEY_FILE`               | —                           | Read the gateway key from a mounted file (overrides `MCP_GATEWAY_KEY`) |
+| `MCP_POLICY_GATEWAY_URL`             | _required_                  | The policy gateway's REST API (`http://<host>:8181`), where the hidden list is read |
 | `MCP_NATS_ENABLED`                   | `true`                      | Enable the live tools (NATS JetStream)                         |
 | `MCP_NATS_SERVERS`                   | `nats://nats.nats.svc:4222` | Comma-separated NATS server URLs                               |
 | `MCP_NATS_NKEY_SEED_FILE`            | —                           | nkey seed file for NATS auth (anonymous when unset)            |
@@ -241,8 +278,8 @@ With `MCP_TRACING_ENDPOINT` set, every request is one trace exported over OTLP/H
 ### Operational endpoints
 
 - `GET /livez` — liveness: process is up; never depends on DB/NATS health.
-- `GET /healthz` — readiness/deep health: 503 when the database is unreachable; reports NATS connectivity when the live tools are enabled. Neither the wiki, the backup server nor the object store is part of it — their outage fails their tools, not the pod.
-- `GET :9090/metrics` — Prometheus metrics (tool calls per client, DB query durations, NATS fetches).
+- `GET /healthz` — readiness/deep health: 503 when the database is unreachable; reports NATS connectivity when the live tools are enabled. Neither the wiki, the backup server nor the object store is part of it — their outage fails their tools, not the pod. The policy gateway is not part of it either: the bridge needs it to start, and keeps its last hidden list when it goes away.
+- `GET :9090/metrics` — Prometheus metrics (tool calls per client, DB query durations, NATS fetches, calls that named a hidden address).
 
 ### Container image
 
@@ -258,6 +295,7 @@ docker run --rm -p 8080:8080 \
   -v ./site.yaml:/etc/lares-mcp-bridge/site.yaml:ro \
   -e MCP_NATS_ENABLED=false \
   -e MCP_GATEWAY_KEY=<at least 32 characters> \
+  -e MCP_POLICY_GATEWAY_URL=http://host.docker.internal:8181 \
   ghcr.io/alexander-zimmermann/lares-mcp-bridge:latest
 ```
 
@@ -281,7 +319,7 @@ uv run mypy src
 uv run pytest -q
 ```
 
-Tests use [`testcontainers`](https://testcontainers-python.readthedocs.io/) to spin up a real TimescaleDB instance — no DB mocks — and a real rustfs for the storage tools; external HTTP (Wiki.js, the backup server, the trigger) is faked with `respx`.
+Tests use [`testcontainers`](https://testcontainers-python.readthedocs.io/) to spin up a real TimescaleDB instance — no DB mocks — and a real rustfs for the storage tools; external HTTP (Wiki.js, the backup server, the trigger, the policy gateway) is faked with `respx`.
 
 ## License
 

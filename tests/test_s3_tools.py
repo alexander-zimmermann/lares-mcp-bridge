@@ -26,7 +26,7 @@ from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 from lares_mcp_bridge.config import Settings
 from lares_mcp_bridge.tools import s3
 
-from .support import GATEWAY_KEY, SITE_FILE
+from .support import GATEWAY_KEY, POLICY_GATEWAY_URL, SITE_FILE
 
 RUSTFS_IMAGE = "rustfs/rustfs:1.0.7"
 ACCESS_KEY = "lares-test-access"
@@ -101,6 +101,7 @@ def _settings(
         db_username="x",
         db_password="x",
         gateway_key=GATEWAY_KEY,
+        policy_gateway_url=POLICY_GATEWAY_URL,
         nats_enabled=False,
         s3_endpoint_url=endpoint_url,
         s3_access_key_file=access_key_file,

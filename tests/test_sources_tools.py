@@ -5,8 +5,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
+from psycopg import sql
 
-from lares_mcp_bridge import db
+from lares_mcp_bridge import db, visibility
 from lares_mcp_bridge.tools import sources
 
 pytestmark = pytest.mark.asyncio
@@ -36,7 +37,12 @@ async def test_a_range_starts_with_the_oldest_chunk_and_ends_with_the_newest_val
     metadata instead of scanning a year of compressed data for its minimum: the
     start is exact to the chunk, the end is the newest value itself."""
     (truth,) = await db.lookup(
-        "test", "knx", "SELECT min(time) AS oldest, max(time) AS newest FROM knx"
+        "test",
+        "knx",
+        sql.SQL("SELECT min(time) AS oldest, max(time) AS newest FROM knx WHERE {visible}").format(
+            visible=db.visible("ga")
+        ),
+        (visibility.visible_addresses(),),
     )
     chunk = timedelta(days=7)  # the seed's hypertable keeps the default chunk interval
 

@@ -12,6 +12,10 @@ episode in a single call — the row, its trajectory, the channel it was
 measured on, that channel's neighbours and the last explanation. One call is
 fewer tokens than four, and less room to invent between them.
 
+An episode on a hidden group address is gone for every caller: no list shows
+it, and a call that names its id answers ``hidden``. An episode on a room, a
+plant or a boiler is on no address and stays.
+
 Verdicts are written in :mod:`.verdicts`; nothing here writes.
 """
 
@@ -21,7 +25,7 @@ from typing import Any, Literal, get_args
 
 from psycopg import sql
 
-from .. import db
+from .. import db, visibility
 from .roles import classify, device_of
 
 EpisodeState = Literal["all", "open", "ended"]
@@ -43,6 +47,14 @@ _EPISODE_COLUMNS = sql.SQL(
     e.peak_score, e.folded, e.externally_delivered,
     e.verdict, e.decided_at
     """
+)
+
+
+# On `episode_view e`: a fault measured on a channel is visible when that
+# channel's address is. One measured on a room or a plant is on no address;
+# its `entity_ref` only locates the room.
+VISIBLE = sql.SQL("(e.entity_kind IS DISTINCT FROM 'channel' OR {visible})").format(
+    visible=db.visible("e", "entity_ref")
 )
 
 
@@ -73,8 +85,8 @@ async def list_episodes(
 
     # A named episode is answered whatever its age — the window is for
     # browsing, not for hiding a verdict somebody just wrote.
-    where_parts: list[sql.Composable] = []
-    params: list[Any] = []
+    where_parts: list[sql.Composable] = [VISIBLE]
+    params: list[Any] = [visibility.visible_addresses()]
     if episode_id is not None:
         where_parts.append(sql.SQL("e.id = %s"))
         params.append(episode_id)
@@ -129,6 +141,30 @@ async def list_episodes(
     }
 
 
+async def find(tool: str, episode_id: int) -> tuple[dict[str, Any], bool]:
+    """The episode ``tool`` was asked for by id, and whether it may be shown.
+
+    An id no episode has is refused. The caller answers a hidden one with
+    ``visibility.hidden_answer()`` on its ``entity_ref``.
+    """
+    found = await db.lookup(
+        tool,
+        "episodes",
+        sql.SQL(
+            """
+            SELECT {columns}, {visible} AS visible
+            FROM episode_view e
+            WHERE e.id = %s
+            """
+        ).format(columns=_EPISODE_COLUMNS, visible=VISIBLE),
+        (visibility.visible_addresses(), episode_id),
+    )
+    if not found:
+        raise ValueError(f"unknown_episode: {episode_id}; call list_episodes to find a valid id")
+    episode = found[0]
+    return episode, episode.pop("visible")
+
+
 async def get_episode(*, episode_id: int) -> dict[str, Any]:
     """Everything one episode is: the row, its events and observations, the
     catalog entry of its channel, the channels beside it in the same room,
@@ -136,23 +172,12 @@ async def get_episode(*, episode_id: int) -> dict[str, Any]:
 
     The episode row is the list row plus ``channel_ga`` and minus the two
     explanation columns — the bundle carries the explanation whole instead,
-    text and all.
+    text and all. An episode on a hidden address answers with the ``hidden``
+    status, and the channels beside a visible one are the visible ones.
     """
-    found = await db.lookup(
-        "get_episode",
-        "episodes",
-        sql.SQL(
-            """
-            SELECT {columns}
-            FROM episode_view e
-            WHERE e.id = %s
-            """
-        ).format(columns=_EPISODE_COLUMNS),
-        (episode_id,),
-    )
-    if not found:
-        raise ValueError(f"unknown_episode: {episode_id}; call list_episodes to find a valid id")
-    episode = found[0]
+    episode, visible = await find("get_episode", episode_id)
+    if not visible:
+        return visibility.hidden_answer("get_episode", episode["entity_ref"])
 
     # Bounded by its own primary key: at most one appeared, escalated and
     # ended per episode.
@@ -210,8 +235,11 @@ async def _channel_and_siblings(
         found = await db.lookup(
             "get_episode",
             "ga_catalog",
-            "SELECT ga, name, room, function, dpt, description FROM ga_catalog WHERE ga = %s",
-            (channel_ga,),
+            sql.SQL(
+                "SELECT ga, name, room, function, dpt, description FROM ga_catalog"
+                " WHERE ga = %s AND {visible}"
+            ).format(visible=db.visible("ga")),
+            (channel_ga, visibility.visible_addresses()),
         )
         entry = found[0] if found else None
     if room is None:
@@ -222,12 +250,14 @@ async def _channel_and_siblings(
     siblings = await db.lookup(
         "get_episode",
         "ga_catalog",
-        """
-        SELECT ga, name, function, dpt, description
-        FROM ga_catalog WHERE room = %s AND ga IS DISTINCT FROM %s
-        ORDER BY name
-        """,
-        (room, channel_ga),
+        sql.SQL(
+            """
+            SELECT ga, name, function, dpt, description
+            FROM ga_catalog WHERE room = %s AND ga IS DISTINCT FROM %s AND {visible}
+            ORDER BY name
+            """
+        ).format(visible=db.visible("ga")),
+        (room, channel_ga, visibility.visible_addresses()),
     )
     # A command carries the last order sent, not what its device does; what
     # is left leads with the channel's own device, where there is one.

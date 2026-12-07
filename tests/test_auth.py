@@ -15,7 +15,7 @@ from starlette.routing import Route
 from lares_mcp_bridge.auth import GatewayAuth
 from lares_mcp_bridge.config import Settings
 
-from .support import GATEWAY_KEY
+from .support import GATEWAY_KEY, POLICY_GATEWAY_URL
 
 
 async def _identity(_request: Request) -> JSONResponse:
@@ -82,6 +82,7 @@ def _settings(**overrides: object) -> Settings:
         "db_name": "x",
         "db_username": "x",
         "db_password": "x",
+        "policy_gateway_url": POLICY_GATEWAY_URL,
     }
     return Settings(**{**base, **overrides})  # type: ignore[arg-type]
 

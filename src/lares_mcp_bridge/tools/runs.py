@@ -12,8 +12,9 @@ named by its id comes back whole, because judging an output means reading it.
 
 A person reads their own runs and the machines' runs, never another
 person's: a caller with a handle sees the rows with that ``enduser_id`` and
-the rows without one, a caller without a handle only the latter. A run
-outside those rows answers as if it did not exist.
+the rows without one, a caller without a handle only the latter. A run on an
+episode on a hidden group address is nobody's to read. A run outside those
+rows answers as if it did not exist.
 
 This module owns the ledger's vocabulary — the subject kinds, the statuses
 and the shape of a subject key — for every other module that reads the table.
@@ -26,7 +27,8 @@ from typing import Any, Literal, get_args
 
 from psycopg import sql
 
-from .. import db
+from .. import db, visibility
+from . import episodes
 
 SubjectKind = Literal["episode", "alert_group", "chat", "none"]
 RunStatus = Literal["queued", "running", "completed", "failed", "capped"]
@@ -52,11 +54,30 @@ _RUN_COLUMNS = sql.SQL(
 )
 
 
-def visible_to(enduser_id: str | None) -> tuple[sql.Composable, tuple[str, ...]]:
+# A run on an episode is read with its episode: none where the episode is hidden.
+_NOT_ON_A_HIDDEN_EPISODE = sql.SQL(
+    """
+    NOT EXISTS (
+        SELECT 1 FROM episode_view e
+        WHERE r.subject_kind = 'episode'
+          AND e.id::text = split_part(r.subject_key, ':', 1)
+          AND NOT {visible}
+    )
+    """
+).format(visible=episodes.VISIBLE)
+
+
+def visible_to(enduser_id: str | None) -> tuple[sql.Composable, tuple[Any, ...]]:
     """The rows the caller ``enduser_id`` may read, as a condition on ``r`` and its parameters."""
-    if enduser_id is None:
-        return sql.SQL("r.enduser_id IS NULL"), ()
-    return sql.SQL("(r.enduser_id = %s OR r.enduser_id IS NULL)"), (enduser_id,)
+    own = sql.SQL("r.enduser_id IS NULL")
+    own_params: tuple[Any, ...] = ()
+    if enduser_id is not None:
+        own = sql.SQL("(r.enduser_id = %s OR r.enduser_id IS NULL)")
+        own_params = (enduser_id,)
+    return (
+        sql.SQL("{own} AND {episode}").format(own=own, episode=_NOT_ON_A_HIDDEN_EPISODE),
+        (*own_params, visibility.visible_addresses()),
+    )
 
 
 def require_subject_kind(subject_kind: str) -> None:

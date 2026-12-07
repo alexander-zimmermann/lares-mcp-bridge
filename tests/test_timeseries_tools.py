@@ -5,8 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
+import respx
 
-from lares_mcp_bridge import db
+from lares_mcp_bridge import db, visibility
 from lares_mcp_bridge.config import Settings
 from lares_mcp_bridge.tools import timeseries as ts
 
@@ -50,9 +51,10 @@ async def test_query_day_bucket_on_an_aggregate_is_one_row_per_day(db_pool: None
 
 
 async def test_query_day_bucket_starts_at_midnight_in_the_configured_zone(
-    settings: Settings,
+    settings: Settings, policy_gateway: respx.MockRouter
 ) -> None:
     await db.init_pool(settings.model_copy(update={"timezone": "Europe/Brussels"}))
+    await visibility.init(settings)
     try:
         result = await ts.query_timeseries(
             table="solaredge_powerflow_1h",
@@ -64,6 +66,7 @@ async def test_query_day_bucket_starts_at_midnight_in_the_configured_zone(
             filters={"inverter_id": 1},
         )
     finally:
+        await visibility.close()
         await db.close_pool()
     assert [(r["bucket"], r["sample_count_sum"]) for r in result["rows"]] == [
         ("2026-09-02T00:00:00+02:00", 22),
@@ -117,8 +120,11 @@ async def test_query_invalid_aggregation_rejected(db_pool: None) -> None:
         )
 
 
-async def test_query_row_limit_enforced(settings: Settings) -> None:
+async def test_query_row_limit_enforced(
+    settings: Settings, policy_gateway: respx.MockRouter
+) -> None:
     await db.init_pool(settings.model_copy(update={"query_row_limit": 2}))
+    await visibility.init(settings)
     try:
         from_ts, to_ts = _now_window()
         with pytest.raises(ValueError, match="row_limit_exceeded"):
@@ -130,4 +136,5 @@ async def test_query_row_limit_enforced(settings: Settings) -> None:
                 bucket="1 minute",
             )
     finally:
+        await visibility.close()
         await db.close_pool()

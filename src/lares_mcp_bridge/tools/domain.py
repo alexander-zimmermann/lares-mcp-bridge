@@ -7,7 +7,7 @@ from typing import Any
 
 from psycopg import sql
 
-from .. import db
+from .. import db, visibility
 from ..interval import Interval
 from . import sources
 
@@ -172,19 +172,27 @@ async def query_heating_cycles(
 # query_room_climate
 # =====================================================================
 
-_DISTINCT_ROOMS_SQL = "SELECT DISTINCT room FROM ga_catalog WHERE room IS NOT NULL ORDER BY room"
-_DISTINCT_FUNCTIONS_SQL = (
-    "SELECT DISTINCT function FROM ga_catalog WHERE function IS NOT NULL ORDER BY function"
-)
+# The rooms and functions a caller may name: those with a visible address.
+_DISTINCT_ROOMS_SQL = sql.SQL(
+    "SELECT DISTINCT room FROM ga_catalog WHERE room IS NOT NULL AND {visible} ORDER BY room"
+).format(visible=db.visible("ga"))
+_DISTINCT_FUNCTIONS_SQL = sql.SQL(
+    "SELECT DISTINCT function FROM ga_catalog"
+    " WHERE function IS NOT NULL AND {visible} ORDER BY function"
+).format(visible=db.visible("ga"))
 
 
 async def _known_rooms() -> list[str]:
-    known = await db.lookup("query_room_climate", "ga_catalog", _DISTINCT_ROOMS_SQL)
+    known = await db.lookup(
+        "query_room_climate", "ga_catalog", _DISTINCT_ROOMS_SQL, (visibility.visible_addresses(),)
+    )
     return [r["room"] for r in known]
 
 
 async def _known_functions() -> list[str]:
-    known = await db.lookup("query_knx_events", "ga_catalog", _DISTINCT_FUNCTIONS_SQL)
+    known = await db.lookup(
+        "query_knx_events", "ga_catalog", _DISTINCT_FUNCTIONS_SQL, (visibility.visible_addresses(),)
+    )
     return [r["function"] for r in known]
 
 
@@ -214,8 +222,16 @@ async def query_room_climate(
     where_parts: list[sql.Composable] = [
         sql.SQL("room = %s"),
         sql.SQL("time BETWEEN %s AND %s"),
+        db.visible("ga"),
     ]
-    params: list[Any] = [str(width), db.zone(), room, from_ts, to_ts]
+    params: list[Any] = [
+        str(width),
+        db.zone(),
+        room,
+        from_ts,
+        to_ts,
+        visibility.visible_addresses(),
+    ]
     if functions:
         where_parts.append(sql.SQL("function = ANY(%s)"))
         params.append(list(functions))
@@ -283,15 +299,20 @@ async def query_knx_events(
     ``limit`` rows are returned with ``truncated: true`` — the newest-first
     ordering keeps a truncated event log meaningful (unlike the aggregation
     tools, which error instead of computing on partial data).
+
+    Hidden addresses are not in the log; a ``ga`` that names one answers with
+    the ``hidden`` status.
     """
+    if ga is not None and not visibility.visible(ga):
+        return visibility.hidden_answer("query_knx_events", ga)
     if functions:
         valid_functions = await _known_functions()
         unknown = sorted(set(functions) - set(valid_functions))
         if unknown:
             raise ValueError(f"unknown_functions: {unknown}; valid: {valid_functions}")
 
-    where_parts: list[sql.Composable] = [sql.SQL("time BETWEEN %s AND %s")]
-    params: list[Any] = [from_ts, to_ts]
+    where_parts: list[sql.Composable] = [sql.SQL("time BETWEEN %s AND %s"), db.visible("ga")]
+    params: list[Any] = [from_ts, to_ts, visibility.visible_addresses()]
     if room is not None:
         where_parts.append(sql.SQL("room = %s"))
         params.append(room)
@@ -422,13 +443,13 @@ _CORRELATE_SQL_TEMPLATE = sql.SQL(
     WITH a AS (
         SELECT time_bucket(%s, {time_a}, %s::text) AS bts, AVG({col_a})::float AS v
         FROM {tbl_a}
-        WHERE {time_a} BETWEEN %s AND %s
+        WHERE {time_a} BETWEEN %s AND %s AND {visible_a}
         GROUP BY bts
     ),
     b AS (
         SELECT time_bucket(%s, {time_b}, %s::text) AS bts, AVG({col_b})::float AS v
         FROM {tbl_b}
-        WHERE {time_b} BETWEEN %s AND %s
+        WHERE {time_b} BETWEEN %s AND %s AND {visible_b}
         GROUP BY bts
     ),
     lags AS (
@@ -477,23 +498,29 @@ async def correlate_events(
     a = await sources.resolve(source_a["table"])
     b = await sources.resolve(source_b["table"])
 
+    visible_a, visible_a_params = sources.visible_rows(a.name)
+    visible_b, visible_b_params = sources.visible_rows(b.name)
     stmt = _CORRELATE_SQL_TEMPLATE.format(
         time_a=sql.Identifier(a.time_column),
         col_a=sql.Identifier(column_a),
         tbl_a=sql.Identifier(a.schema, a.name),
+        visible_a=visible_a,
         time_b=sql.Identifier(b.time_column),
         col_b=sql.Identifier(column_b),
         tbl_b=sql.Identifier(b.schema, b.name),
+        visible_b=visible_b,
     )
     params = (
         str(width),
         db.zone(),
         from_ts,
         to_ts,
+        *visible_a_params,
         str(width),
         db.zone(),
         from_ts,
         to_ts,
+        *visible_b_params,
         n_lags,
         n_lags,
         str(width),

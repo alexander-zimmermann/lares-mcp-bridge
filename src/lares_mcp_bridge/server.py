@@ -12,7 +12,9 @@ per tool. Which tools a caller sees is the gateway's business: each of its
 routes serves its own list. A tool refuses bad arguments with
 ``ValueError``; the outcome middleware hands that back as a result,
 ``{"refused": "<reason>"}``, never as an MCP error — see
-:class:`ToolTelemetry` for why.
+:class:`ToolTelemetry` for why. A call that names a hidden group address is
+no refusal: the tool answers ``{"status": "hidden", "ga", "reason"}``, see
+:mod:`.visibility`.
 
 The app is exposed via :func:`build_app` (uvicorn factory) so importing this
 module has no side effects — settings are only loaded when the app is built.
@@ -20,6 +22,8 @@ module has no side effects — settings are only loaded when the app is built.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -38,7 +42,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
-from . import __version__, db, tracing
+from . import __version__, db, tracing, visibility
 from . import metrics as metrics_module
 from . import nats as nats_module
 from .auth import GatewayAuth
@@ -198,6 +202,10 @@ async def query_timeseries(
       continuous aggregate with that aggregate's columns (see ``get_schema``).
     - Result row count is capped (default 5000); exceed → error suggesting a
       coarser bucket.
+
+    A ``ga`` filter on a group address hidden by policy answers
+    ``status: "hidden"`` with the policy's ``reason`` instead: that answer is
+    final, do not retry with other filters.
     """
     return await timeseries_tools.query_timeseries(
         table=table,
@@ -296,6 +304,9 @@ async def query_knx_events(
     When more rows match, the newest ``limit`` rows are returned with
     ``truncated: true`` — narrow the filters or shorten the window for
     the rest.
+
+    A ``ga`` hidden by policy answers ``status: "hidden"`` with the policy's
+    ``reason`` instead: that answer is final, do not retry with other filters.
     """
     return await domain_tools.query_knx_events(
         from_ts=from_ts,
@@ -498,6 +509,10 @@ async def get_episode(episode_id: int) -> dict[str, Any]:
 
     An unknown id errors with the id in the message. ``observations_truncated``
     and ``siblings_truncated`` say when a list was cut to its cap.
+
+    An episode on a group address hidden by policy answers
+    ``status: "hidden"`` with the policy's ``reason`` instead: that answer is
+    final, the episode is not yours to explain.
     """
     return await episode_tools.get_episode(episode_id=episode_id)
 
@@ -573,7 +588,9 @@ async def set_verdict(
     Nothing acts on this automatically: verdicts are counted per fault and per
     use case on the "Vorfälle" dashboard, and thresholds stay a human decision
     informed by those counts. The returned row names what was judged, so the
-    verdict can be confirmed against the thing it was meant for.
+    verdict can be confirmed against the thing it was meant for. An episode
+    on a group address hidden by policy takes no verdict: the call answers
+    ``status: "hidden"`` with the policy's ``reason``, and that answer is final.
 
     This is the owner's act. An agent never calls it.
     """
@@ -642,6 +659,10 @@ async def get_current_state(
     goes quiet; event-driven domains (knx/wallbox) report the age only — an old
     value is still current. If the subject was never seen → ``status: "unknown"``
     with ``last_known_in_tsdb`` from TimescaleDB.
+
+    A group address hidden by policy answers ``status: "hidden"`` with the
+    policy's ``reason`` instead: that answer is final, do not retry with other
+    filters.
     """
     return await live_tools.get_current_state(
         domain,
@@ -662,6 +683,10 @@ async def subscribe_nats(
     ``solaredge-1.`` | ``solaredge-2.`` | ``warp.``) and carry at least two
     concrete tokens before any wildcard, so ``knx.>`` is rejected but
     ``knx.1.2.3`` / ``knx.1.>`` are accepted. ``duration_seconds`` is capped at 30.
+
+    A subject that names a group address hidden by policy answers
+    ``status: "hidden"`` with the policy's ``reason`` instead: that answer is
+    final, do not retry with other subjects.
     """
     return await live_tools.subscribe_nats(
         subject,
@@ -989,6 +1014,13 @@ async def _healthz(_request: Request) -> JSONResponse:
     return JSONResponse(body, status_code=200 if db_ok else 503)
 
 
+async def _stop(task: asyncio.Task[None]) -> None:
+    """Cancel a background task and wait until it is gone."""
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+
 def build_app() -> Starlette:
     """Load settings and assemble the Starlette app (uvicorn factory target)."""
     global _settings
@@ -1003,53 +1035,57 @@ def build_app() -> Starlette:
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
         assert _settings is not None
         configure_logging(_settings.log_level, _settings.log_format)
-        # Before the pools and clients open, so their queries and calls are traced.
-        tracing.configure(_settings)
-        metrics_module.init()
-        await db.init_pool(_settings)
-        await db.init_write_pool(_settings)
-        backtest_tools.init(_settings)
-        if _settings.nats_enabled:
-            await nats_module.init(_settings)
-        if _settings.wikijs_enabled:
-            await wiki_tools.init(_settings)
-        if _settings.wikijs_write_enabled:
-            await wiki_tools.init_writer(_settings)
-        if _settings.pbs_enabled:
-            await pbs_tools.init(_settings)
-        if _settings.s3_enabled:
-            await s3_tools.init(_settings)
-        if _settings.trigger_enabled:
-            await trigger_tools.init(_settings)
-        metrics_server, metrics_thread = metrics_module.serve(
-            metrics_module.get(), _settings.metrics_port
-        )
-        log.info(
-            "lares_mcp_bridge_ready",
-            host=_settings.host,
-            port=_settings.port,
-            metrics_port=_settings.metrics_port,
-            nats_enabled=_settings.nats_enabled,
-            wikijs_enabled=_settings.wikijs_enabled,
-            wikijs_write_enabled=_settings.wikijs_write_enabled,
-            pbs_enabled=_settings.pbs_enabled,
-            s3_enabled=_settings.s3_enabled,
-            trigger_enabled=_settings.trigger_enabled,
-            tracing_enabled=_settings.tracing_endpoint is not None,
-        )
-        try:
-            async with mcp_app.lifespan(app):
-                yield
-        finally:
-            metrics_server.shutdown()
-            metrics_thread.join()
-            await wiki_tools.close()
-            await pbs_tools.close()
-            await s3_tools.close()
-            await trigger_tools.close()
-            await nats_module.close()
-            await db.close_pool()
-            tracing.shutdown()
+        # What opened closes again, last first, also when the start fails half way.
+        async with contextlib.AsyncExitStack() as stack:
+            # Before the pools and clients open, so their queries and calls are traced.
+            tracing.configure(_settings)
+            stack.callback(tracing.shutdown)
+            metrics_module.init()
+            stack.push_async_callback(db.close_pool)
+            await db.init_pool(_settings)
+            await db.init_write_pool(_settings)
+            # Before any tool can answer: without its first hidden list the bridge does not come up.
+            stack.push_async_callback(visibility.close)
+            await visibility.init(_settings)
+            stack.push_async_callback(_stop, asyncio.create_task(visibility.refresh_forever()))
+            backtest_tools.init(_settings)
+            stack.push_async_callback(nats_module.close)
+            if _settings.nats_enabled:
+                await nats_module.init(_settings)
+            stack.push_async_callback(wiki_tools.close)
+            if _settings.wikijs_enabled:
+                await wiki_tools.init(_settings)
+            if _settings.wikijs_write_enabled:
+                await wiki_tools.init_writer(_settings)
+            stack.push_async_callback(pbs_tools.close)
+            if _settings.pbs_enabled:
+                await pbs_tools.init(_settings)
+            stack.push_async_callback(s3_tools.close)
+            if _settings.s3_enabled:
+                await s3_tools.init(_settings)
+            stack.push_async_callback(trigger_tools.close)
+            if _settings.trigger_enabled:
+                await trigger_tools.init(_settings)
+            metrics_server, metrics_thread = metrics_module.serve(
+                metrics_module.get(), _settings.metrics_port
+            )
+            stack.callback(metrics_thread.join)
+            stack.callback(metrics_server.shutdown)
+            log.info(
+                "lares_mcp_bridge_ready",
+                host=_settings.host,
+                port=_settings.port,
+                metrics_port=_settings.metrics_port,
+                nats_enabled=_settings.nats_enabled,
+                wikijs_enabled=_settings.wikijs_enabled,
+                wikijs_write_enabled=_settings.wikijs_write_enabled,
+                pbs_enabled=_settings.pbs_enabled,
+                s3_enabled=_settings.s3_enabled,
+                trigger_enabled=_settings.trigger_enabled,
+                tracing_enabled=_settings.tracing_endpoint is not None,
+            )
+            await stack.enter_async_context(mcp_app.lifespan(app))
+            yield
 
     routes = [
         Route("/livez", _livez, methods=["GET"]),

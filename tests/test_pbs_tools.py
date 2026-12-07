@@ -20,7 +20,7 @@ import respx
 from lares_mcp_bridge.config import Settings
 from lares_mcp_bridge.tools import pbs
 
-from .support import GATEWAY_KEY, SITE_FILE
+from .support import GATEWAY_KEY, POLICY_GATEWAY_URL, SITE_FILE
 
 PBS_URL = "https://backup.test:8007"
 TOKEN_ID = "lares-mcp-bridge@pbs!lares-mcp-bridge"
@@ -116,6 +116,7 @@ def _settings(
         db_username="x",
         db_password="x",
         gateway_key=GATEWAY_KEY,
+        policy_gateway_url=POLICY_GATEWAY_URL,
         nats_enabled=False,
         pbs_url=pbs_url,
         pbs_token_id=pbs_token_id,

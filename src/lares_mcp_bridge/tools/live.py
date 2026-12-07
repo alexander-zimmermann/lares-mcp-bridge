@@ -10,6 +10,11 @@ seconds) carry a ``stale`` flag once they go quiet past the stale threshold;
 event-driven domains (knx switch state, wallbox charger state publish only on
 change) are never "stale" — the last value is still the truth, so they report
 the raw ``freshness_seconds`` age and let the caller judge.
+
+KNX is read through the hidden list (:mod:`..visibility`): a named hidden
+address answers ``hidden`` before JetStream is asked, the catalog rows a
+filter resolves to are the visible ones, and a subscription under ``knx.``
+keeps a message only when its subject names a visible address.
 """
 
 from __future__ import annotations
@@ -23,7 +28,7 @@ from typing import Any
 
 from psycopg import sql
 
-from .. import db
+from .. import db, visibility
 from .. import metrics as metrics_module
 from .. import nats as nats_module
 from ..logging_setup import get_logger
@@ -103,6 +108,10 @@ async def get_current_state(
     key = domain.strip().lower()
     if key not in _STREAMS:
         raise ValueError(f"unknown_domain: {domain!r}; valid: {sorted(_STREAMS)}")
+    if key == "knx" and identifier:
+        ga = _normalize_ga(identifier)
+        if not visibility.visible(ga):
+            return visibility.hidden_answer("get_current_state", ga)
 
     m = metrics_module.get()
     try:
@@ -294,8 +303,11 @@ async def _tsdb_fallback(domain: str, identifier: str | None) -> dict[str, Any] 
         )
     elif domain == "knx" and identifier:
         stmt, params, table = (
-            "SELECT time, ga, dpt, value FROM knx WHERE ga = %s ORDER BY time DESC LIMIT 1",
-            (_normalize_ga(identifier),),
+            sql.SQL(
+                "SELECT time, ga, dpt, value FROM knx WHERE ga = %s AND {visible}"
+                " ORDER BY time DESC LIMIT 1"
+            ).format(visible=db.visible("ga")),
+            (_normalize_ga(identifier), visibility.visible_addresses()),
             "knx",
         )
     else:
@@ -327,6 +339,10 @@ async def subscribe_nats(
     ``solaredge-1.`` | ``solaredge-2.`` | ``warp.``) and carry at least two
     concrete tokens before any wildcard, so top-level firehoses like ``knx.>``
     are rejected. ``duration_seconds`` is hard-capped at ``max_duration_seconds``.
+
+    Under ``knx.`` a message is collected only when its subject names a
+    visible address; a subject that names one hidden address answers with
+    the ``hidden`` status.
     """
     subject = subject.strip()
     _validate_subscribe_subject(subject)
@@ -335,7 +351,14 @@ async def subscribe_nats(
     if duration_seconds > max_duration_seconds:
         raise ValueError(f"duration_too_long: {duration_seconds} > {max_duration_seconds}s cap")
 
-    msgs = await nats_module.tail(subject, float(duration_seconds), _SUBSCRIBE_MAX_MESSAGES)
+    keep = None
+    if subject.startswith("knx."):
+        named = _knx_address(subject)
+        if named is not None and not visibility.visible(named):
+            return visibility.hidden_answer("subscribe_nats", named)
+        keep = _names_a_visible_address
+
+    msgs = await nats_module.tail(subject, float(duration_seconds), _SUBSCRIBE_MAX_MESSAGES, keep)
     prefix = subject.split(".", 1)[0]
     metrics_module.get().nats_subscribe_messages.labels(prefix=prefix).inc(len(msgs))
     return {
@@ -360,6 +383,26 @@ def _validate_subscribe_subject(subject: str) -> None:
                     f"wildcard_too_broad: {subject!r}; need >=2 concrete tokens before a wildcard"
                 )
             break
+
+
+def _knx_address(subject: str) -> str | None:
+    """The group address a subject under ``knx.`` names, or None.
+
+    A telegram is ``knx.<main>.<middle>.<sub>``, a write command
+    ``knx.command.<main>.<middle>.<sub>``. Anything else names no address: a
+    wildcard, or a subject of another shape.
+    """
+    tokens = subject.split(".")[1:]
+    if tokens[:1] == ["command"]:
+        tokens = tokens[1:]
+    if len(tokens) != 3 or not all(token.isdecimal() for token in tokens):
+        return None
+    return "/".join(tokens)
+
+
+def _names_a_visible_address(subject: str) -> bool:
+    ga = _knx_address(subject)
+    return ga is not None and visibility.visible(ga)
 
 
 # =====================================================================
@@ -399,8 +442,8 @@ async def get_current_knx(
     says that more matched than were returned.
     """
     cap = db.row_cap(limit)
-    where: list[sql.Composable] = []
-    params: list[Any] = []
+    where: list[sql.Composable] = [db.visible("ga")]
+    params: list[Any] = [visibility.visible_addresses()]
     if room is not None:
         where.append(sql.SQL("room = %s"))
         params.append(room)
@@ -410,10 +453,9 @@ async def get_current_knx(
     if name is not None:
         where.append(sql.SQL("name ILIKE %s"))
         params.append(f"%{name}%")
-    clause = sql.SQL(" WHERE ") + sql.SQL(" AND ").join(where) if where else sql.SQL("")
     catalog_sql = sql.SQL(
-        "SELECT ga, name AS ga_name, room, function, dpt FROM ga_catalog{clause} ORDER BY ga"
-    ).format(clause=clause)
+        "SELECT ga, name AS ga_name, room, function, dpt FROM ga_catalog WHERE {where} ORDER BY ga"
+    ).format(where=sql.SQL(" AND ").join(where))
     matched = await db.read(
         "get_current_knx", "ga_catalog", catalog_sql, params, overflow="truncate"
     )
@@ -467,7 +509,9 @@ async def get_current_knx(
     }
 
 
-_DEVICE_DATAPOINTS_SQL = "SELECT name FROM ga_catalog WHERE name LIKE ANY(%s)"
+_DEVICE_DATAPOINTS_SQL = sql.SQL(
+    "SELECT name FROM ga_catalog WHERE name LIKE ANY(%s) AND {visible}"
+).format(visible=db.visible("ga"))
 
 
 async def _ga_roles(names: list[str]) -> dict[str, Role]:
@@ -478,7 +522,7 @@ async def _ga_roles(names: list[str]) -> dict[str, Role]:
         "get_current_knx",
         "ga_catalog",
         _DEVICE_DATAPOINTS_SQL,
-        ([f"{device}.%" for device in devices],),
+        ([f"{device}.%" for device in devices], visibility.visible_addresses()),
     )
     return classify(names, [row["name"] for row in rows])
 

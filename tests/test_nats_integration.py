@@ -21,7 +21,7 @@ from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 from lares_mcp_bridge import nats as nats_module
 from lares_mcp_bridge.config import Settings
 
-from .support import GATEWAY_KEY, SITE_FILE
+from .support import GATEWAY_KEY, POLICY_GATEWAY_URL, SITE_FILE
 
 NATS_IMAGE = "nats:2.15-alpine"
 
@@ -60,6 +60,7 @@ async def seeded_nats(nats_url: str) -> AsyncIterator[str]:
         db_username="unused",
         db_password="unused",
         gateway_key=GATEWAY_KEY,
+        policy_gateway_url=POLICY_GATEWAY_URL,
         nats_servers=nats_url,
     )
     await nats_module.init(settings)

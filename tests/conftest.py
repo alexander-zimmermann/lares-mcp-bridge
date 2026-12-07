@@ -19,11 +19,20 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 
-from lares_mcp_bridge import db, tracing
+from lares_mcp_bridge import db, tracing, visibility
 from lares_mcp_bridge.config import Settings
 from lares_mcp_bridge.tools import sources, trigger
 
-from .support import GATEWAY_KEY, SITE_FILE, TRIGGER_KEY, TRIGGER_URL, connect
+from .support import (
+    GATEWAY_KEY,
+    HIDDEN_LIST,
+    HIDDEN_LIST_PATH,
+    POLICY_GATEWAY_URL,
+    SITE_FILE,
+    TRIGGER_KEY,
+    TRIGGER_URL,
+    connect,
+)
 
 # One recording provider for the whole session: the global can only be set once.
 _exporter = InMemorySpanExporter()
@@ -251,6 +260,28 @@ def _seed(conn: psycopg.Connection) -> None:
             ('1/3/11', 'Appliance.GF.Kitchen.Freezer.Switch', 'Kitchen', 'Appliance', '1.001'),
             ('1/3/12', 'Appliance.GF.Kitchen.Freezer.Switch-Status', 'Kitchen', 'Appliance',
              '1.011')
+        """
+    )
+
+    # The function the policy gateway's list hides: a window contact in a room
+    # that has visible channels too, and a room nothing else is in. `9/9/9`
+    # writes telegrams the catalog does not know. Their telegrams are five
+    # hours old, before the first seeded reading.
+    conn.execute(
+        """
+        INSERT INTO ga_catalog (ga, name, room, function, dpt) VALUES
+            ('14/0/1', 'Alarm.GF.LivingRoom.Window', 'LivingRoom', 'Alarm', '1.019'),
+            ('14/0/2', 'Alarm.GF.Vault.Door',        'Vault',      'Alarm', '1.019')
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO knx (time, ga, knx_main, knx_middle, knx_sub, dpt, value)
+        SELECT NOW() - INTERVAL '5 hours' - (i || ' minutes')::interval,
+               a.ga, a.main, a.middle, a.sub, '1.019', i % 2
+        FROM generate_series(1, 5) AS i,
+             (VALUES ('14/0/1', 14, 0, 1), ('14/0/2', 14, 0, 2), ('9/9/9', 9, 9, 9))
+                 AS a (ga, main, middle, sub)
         """
     )
 
@@ -532,6 +563,18 @@ LEFT JOIN episode_verdicts v ON v.episode_id = r.id;
         """
     )
 
+    # Two open episodes no list shows: one on the hidden window contact, one
+    # on the address the catalog does not know.
+    conn.execute(
+        """
+        INSERT INTO episodes (fault, subject, started_at, last_seen_at, severity, peak_score)
+        VALUES ('window_open', '14/0/1', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '1 hour',
+                2, 3.0),
+               ('channel_silence', '9/9/9', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '1 hour',
+                1, 1.5)
+        """
+    )
+
     # A fault measured on a room, the way the engine writes it: the subject
     # is its own slug, and the entity columns name the room and an address
     # the catalog resolves to it.
@@ -793,6 +836,18 @@ ORDER BY episode_id, r.created_at DESC;
              INTERVAL '5 seconds', NOW() - INTERVAL '10 minutes', NOW() - INTERVAL '10 minutes')
         """
     )
+    # An explanation of the episode on the hidden window contact, written
+    # before the address was hidden: no caller reads it.
+    conn.execute(
+        """
+        INSERT INTO agent_runs (use_case, trigger, subject_kind, subject_key, status, tldr,
+                                text, language, created_at, finished_at)
+        SELECT 'explain-episode', 'event', 'episode', e.id || ':appeared', 'completed',
+               'Das Fenster im Wohnzimmer steht offen.', 'Der Kontakt meldet seit 14:02 offen.',
+               'de', NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour'
+        FROM episodes e WHERE e.subject = '14/0/1'
+        """
+    )
     conn.execute(
         """
         INSERT INTO agent_memory (use_case, text)
@@ -879,19 +934,31 @@ def settings(timescaledb_container: DockerContainer) -> Settings:
         MCP_DB_WRITE_USERNAME="test",
         MCP_DB_WRITE_PASSWORD="test",
         MCP_GATEWAY_KEY=GATEWAY_KEY,
+        MCP_POLICY_GATEWAY_URL=POLICY_GATEWAY_URL,
         # The developer's own zone must not move the buckets the tests expect.
         TZ="UTC",
     )
     return Settings()  # type: ignore[call-arg]
 
 
+@pytest.fixture
+def policy_gateway() -> Iterator[respx.MockRouter]:
+    """The policy gateway's REST API, publishing the list that hides the function `Alarm`."""
+    with respx.mock(base_url=POLICY_GATEWAY_URL, assert_all_called=False) as mock:
+        mock.get(HIDDEN_LIST_PATH, name="hidden").respond(json={"result": HIDDEN_LIST})
+        yield mock
+
+
 @pytest_asyncio.fixture
-async def db_pool(settings: Settings) -> AsyncIterator[None]:
+async def db_pool(settings: Settings, policy_gateway: respx.MockRouter) -> AsyncIterator[None]:
+    """The pools and the hidden list, as the lifespan loads them."""
     await db.init_pool(settings)
     await db.init_write_pool(settings)
+    await visibility.init(settings)
     try:
         yield
     finally:
+        await visibility.close()
         await db.close_pool()
 
 
@@ -928,6 +995,7 @@ async def trigger_client(trigger_key_file: Path) -> AsyncIterator[None]:
         db_username="x",
         db_password="x",
         gateway_key=GATEWAY_KEY,
+        policy_gateway_url=POLICY_GATEWAY_URL,
         nats_enabled=False,
         trigger_url=TRIGGER_URL,
         trigger_key_file=str(trigger_key_file),

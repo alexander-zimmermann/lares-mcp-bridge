@@ -7,7 +7,7 @@ from typing import Any, Literal, LiteralString
 
 from psycopg import sql
 
-from .. import db
+from .. import db, visibility
 from ..interval import Interval
 from . import sources
 
@@ -50,6 +50,8 @@ async def query_timeseries(
     - The result is capped at ``MCP_QUERY_ROW_LIMIT`` rows; over-shoot returns
       an error suggesting a coarser bucket.
     - ``filters`` is a flat ``{column: value}`` dict translated to ``=`` predicates.
+    - A source with group addresses shows the visible ones only; a ``ga``
+      filter that names a hidden one answers with the ``hidden`` status.
     """
     if aggregation not in _AGG_FUNCS:
         raise ValueError(f"invalid_aggregation: {aggregation!r}")
@@ -62,6 +64,8 @@ async def query_timeseries(
     if unknown:
         raise ValueError(f"unknown_columns: {unknown}; valid: {sorted(valid_cols)}")
     flt = _validate_filters(filters, valid_cols)
+    if db.guarded(source.name) and "ga" in flt and not visibility.visible(str(flt["ga"])):
+        return visibility.hidden_answer("query_timeseries", str(flt["ga"]))
 
     select_parts: list[sql.Composable] = [
         sql.SQL("time_bucket(%s, {col}, %s::text) AS bucket").format(
@@ -84,6 +88,9 @@ async def query_timeseries(
     for k, v in flt.items():
         where_parts.append(sql.SQL("{col} = %s").format(col=sql.Identifier(k)))
         params.append(v)
+    visible, visible_params = sources.visible_rows(source.name)
+    where_parts.append(visible)
+    params.extend(visible_params)
 
     # Positional: on an aggregate, a bare `bucket` would group by its own hourly column.
     stmt = sql.SQL("SELECT {selects} FROM {tbl} WHERE {where} GROUP BY 1 ORDER BY 1").format(
