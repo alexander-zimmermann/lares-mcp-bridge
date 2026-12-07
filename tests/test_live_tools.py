@@ -43,7 +43,12 @@ def _patch_last_msg(
 
 
 def _patch_tail(monkeypatch: pytest.MonkeyPatch, factory: Callable[[str], list[StateMsg]]) -> None:
-    async def _fake(subject: str, duration_s: float, max_messages: int = 200) -> list[StateMsg]:
+    async def _fake(
+        subject: str,
+        duration_s: float,
+        max_messages: int = 200,
+        keep: Callable[[str], bool] | None = None,
+    ) -> list[StateMsg]:
         return factory(subject)
 
     monkeypatch.setattr(nats_module, "tail", _fake)
@@ -97,7 +102,7 @@ async def test_dhw_merges_two_subjects(monkeypatch: pytest.MonkeyPatch) -> None:
     assert out["state"]["dhw_active"] == 1  # from boiler_data
 
 
-async def test_knx_ok_builds_dotted_subject(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_knx_ok_builds_dotted_subject(db_pool: None, monkeypatch: pytest.MonkeyPatch) -> None:
     seen = _patch_last_msg(
         monkeypatch,
         {
@@ -178,7 +183,9 @@ async def test_cyclic_domain_flags_stale_but_keeps_value(monkeypatch: pytest.Mon
     assert "last_known_in_tsdb" not in out  # fallback is only for the unknown path
 
 
-async def test_event_driven_old_value_is_not_stale(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_event_driven_old_value_is_not_stale(
+    db_pool: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     old = datetime.now(UTC) - timedelta(days=2)
     _patch_last_msg(
         monkeypatch,

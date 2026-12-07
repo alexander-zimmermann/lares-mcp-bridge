@@ -63,6 +63,11 @@ class Settings(BaseSettings):
     gateway_key: str = Field(default="", repr=False)
     gateway_key_file: str | None = None
 
+    # The policy gateway's REST API (http://host:8181): the bridge reads the
+    # hidden list from it at start and every minute, and filters every read
+    # that touches a group address by it.
+    policy_gateway_url: str
+
     # NATS: live current-state reads from JetStream (last message per subject).
     # The nkey seed arrives as a mounted Secret file, same as the DB credentials;
     # connects anonymously when unset. Disabled in tests/dev where the layer is

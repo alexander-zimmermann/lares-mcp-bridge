@@ -3,7 +3,8 @@ what they look like.
 
 ``list_data_sources`` and ``get_schema`` are served to the LLM as tools;
 ``resolve`` is what the other tools call to check a named source and find
-its time column.
+its time column, ``visible_rows`` what keeps a source's hidden group
+addresses out of a statement built for any source.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from typing import Any
 from cachetools import TTLCache
 from psycopg import sql
 
-from .. import db
+from .. import db, visibility
 
 KIND_HYPERTABLE = "hypertable"
 KIND_CONTINUOUS_AGGREGATE = "continuous_aggregate"
@@ -94,13 +95,15 @@ LIMIT 1
 # A MIN over a year of compressed chunks has no index to use and decompresses
 # them all; the chunk metadata knows where the data starts, to the chunk.
 _CHUNK_SPAN_SQL = """
-SELECT min(range_start) AS oldest_chunk, max(range_start) AS newest_chunk
+SELECT min(range_start) AS oldest_chunk, max(range_start) AS newest_chunk,
+       (array_agg(range_start ORDER BY range_start DESC))[2] AS previous_chunk
 FROM timescaledb_information.chunks
 WHERE hypertable_schema = %s AND hypertable_name = %s
 """
 
-# The newest value is read exactly, but from the newest chunk only.
-_NEWEST_SQL = sql.SQL("SELECT MAX({col}) AS max_ts FROM {tbl} WHERE {col} >= %s")
+# The newest value is read exactly, but from the newest chunk only. Where that
+# chunk holds hidden addresses alone, the chunk before it is read as well.
+_NEWEST_SQL = sql.SQL("SELECT MAX({col}) AS max_ts FROM {tbl} WHERE {col} >= %s AND {visible}")
 
 _COLUMNS_SQL = """
 SELECT column_name, data_type, is_nullable
@@ -115,6 +118,7 @@ _JSONB_KEYS_SQL = sql.SQL(
     FROM (
         SELECT jsonb_object_keys({col}) AS key
         FROM {tbl}
+        WHERE {visible}
         ORDER BY {time_col} DESC
         LIMIT %s
     ) sub
@@ -124,6 +128,17 @@ _JSONB_KEYS_SQL = sql.SQL(
     """
 )
 _JSONB_TOP_KEYS = 30
+
+
+def visible_rows(source: str) -> tuple[sql.Composable, tuple[list[str], ...]]:
+    """The predicate that keeps hidden group addresses out of ``source``, and its parameters.
+
+    For a statement built for any source: one with a ``ga`` column is read
+    through ``db.visible()``, every other one has nothing to hide.
+    """
+    if not db.guarded(source):
+        return sql.SQL("TRUE"), ()
+    return db.visible("ga"), (visibility.visible_addresses(),)
 
 
 async def _detect_time_column(schema: str, name: str) -> str | None:
@@ -141,11 +156,20 @@ async def _time_range(source: dict[str, Any], time_col: str) -> dict[str, Any]:
     )
     if span["newest_chunk"] is None:
         return {"min": None, "max": None}
+    visible, visible_params = visible_rows(source["name"])
     stmt = _NEWEST_SQL.format(
-        col=sql.Identifier(time_col), tbl=sql.Identifier(source["schema"], source["name"])
+        col=sql.Identifier(time_col),
+        tbl=sql.Identifier(source["schema"], source["name"]),
+        visible=visible,
     )
-    (row,) = await db.lookup("list_data_sources", source["name"], stmt, (span["newest_chunk"],))
-    return {"min": span["oldest_chunk"], "max": row["max_ts"]}
+    newest = None
+    for since in (span["newest_chunk"], span["previous_chunk"]):
+        if newest is None and since is not None:
+            (row,) = await db.lookup(
+                "list_data_sources", source["name"], stmt, (since, *visible_params)
+            )
+            newest = row["max_ts"]
+    return {"min": span["oldest_chunk"], "max": newest}
 
 
 async def list_data_sources() -> list[dict[str, Any]]:
@@ -159,6 +183,8 @@ async def list_data_sources() -> list[dict[str, Any]]:
     if cached is not None:
         return cached
 
+    # A source this listing is the first to show is guarded from the same moment.
+    await db.load_guarded_sources()
     hyper = await db.lookup("list_data_sources", _METADATA, _LIST_HYPERTABLES_SQL)
     caggs = await db.lookup("list_data_sources", _METADATA, _LIST_CAGGS_SQL)
     rows = [{**r, "kind": KIND_HYPERTABLE} for r in hyper]
@@ -222,14 +248,16 @@ async def get_schema(table: str, jsonb_sample_size: int = 1000) -> dict[str, Any
     jsonb_samples: dict[str, list[dict[str, Any]]] = {}
     time_col = match["time_column"]
     if time_col:
+        visible, visible_params = visible_rows(table)
         for col in (c["column_name"] for c in columns if c["data_type"] == "jsonb"):
             stmt = _JSONB_KEYS_SQL.format(
                 col=sql.Identifier(col),
                 tbl=sql.Identifier(schema_name, table),
                 time_col=sql.Identifier(time_col),
+                visible=visible,
             )
             sampled = await db.lookup(
-                "get_schema", table, stmt, (jsonb_sample_size, _JSONB_TOP_KEYS)
+                "get_schema", table, stmt, (*visible_params, jsonb_sample_size, _JSONB_TOP_KEYS)
             )
             jsonb_samples[col] = [
                 {"key": r["key"], "occurrences": r["occurrences"]} for r in sampled

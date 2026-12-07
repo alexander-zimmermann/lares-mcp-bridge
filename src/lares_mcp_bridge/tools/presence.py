@@ -11,7 +11,8 @@ so the look back is a month, never unbounded. A person with a change in that
 month or in the window is listed, ``unknown`` until the first state is known;
 a listed person who is unknown keeps the house from being provably empty. A
 person with no change in either reports nothing at all, and is named as silent
-instead of being listed or guessed.
+instead of being listed or guessed. A person whose presence the hidden list
+hides is neither listed nor named.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from typing import Any, Literal, NamedTuple
 
 from psycopg import sql
 
-from .. import db
+from .. import db, visibility
 
 State = Literal["home", "away", "unknown"]
 
@@ -36,25 +37,25 @@ _PRESENCE_SQL = sql.SQL(
     """
     WITH presence AS (
         SELECT ga, name FROM ga_catalog
-        WHERE function = 'Person' AND name LIKE 'Person.%%.Präsenz'
+        WHERE function = 'Person' AND name LIKE 'Person.%%.Präsenz' AND {datapoint}
     ),
     opening AS (
         SELECT DISTINCT ON (k.ga) k.ga, k.time, k.value
         FROM knx k JOIN presence p USING (ga)
-        WHERE k.time >= %s AND k.time < %s
+        WHERE k.time >= %s AND k.time < %s AND {telegram}
         ORDER BY k.ga, k.time DESC
     ),
     inside AS (
         SELECT k.ga, k.time, k.value
         FROM knx k JOIN presence p USING (ga)
-        WHERE k.time >= %s AND k.time < %s
+        WHERE k.time >= %s AND k.time < %s AND {telegram}
     )
     SELECT p.name, x.time, x.value
     FROM presence p
     LEFT JOIN (SELECT * FROM opening UNION ALL SELECT * FROM inside) x USING (ga)
     ORDER BY p.name, x.time
     """
-)
+).format(datapoint=db.visible("ga"), telegram=db.visible("k", "ga"))
 
 
 class Span(NamedTuple):
@@ -76,11 +77,13 @@ async def query_presence(from_ts: str | datetime, to_ts: str | datetime) -> dict
             f"window_too_long: {end - start} exceeds {_MAX_WINDOW.days} days; narrow the window"
         )
 
+    # One list per predicate: the datapoints, and the telegrams of both reads.
+    addresses = visibility.visible_addresses()
     rows = await db.lookup(
         "query_presence",
         "knx",
         _PRESENCE_SQL,
-        (start - _LOOKBACK, start, start, end),
+        (addresses, start - _LOOKBACK, start, addresses, start, end, addresses),
     )
     changes: dict[str, list[tuple[datetime, State]]] = {}
     silent: list[str] = []

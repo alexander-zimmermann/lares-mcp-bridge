@@ -9,10 +9,12 @@ for real.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
+import respx
 import structlog
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
@@ -20,10 +22,10 @@ from starlette.testclient import TestClient
 from testcontainers.core.container import DockerContainer
 
 from lares_mcp_bridge import metrics as metrics_module
-from lares_mcp_bridge import server
+from lares_mcp_bridge import server, visibility
 from lares_mcp_bridge.tools import sources as sources_tools
 
-from .support import GATEWAY_KEY
+from .support import GATEWAY_KEY, HIDDEN_REASON, POLICY_GATEWAY_URL
 
 EXPECTED_TOOLS = {
     "list_data_sources",
@@ -63,7 +65,12 @@ EXPECTED_TOOLS = {
 
 
 @pytest.fixture
-def app_env(timescaledb_container: DockerContainer, monkeypatch: pytest.MonkeyPatch) -> None:
+def app_env(
+    timescaledb_container: DockerContainer,
+    policy_gateway: respx.MockRouter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MCP_POLICY_GATEWAY_URL", POLICY_GATEWAY_URL)
     monkeypatch.setenv("MCP_DB_HOST", timescaledb_container.get_container_host_ip())
     monkeypatch.setenv("MCP_DB_PORT", str(timescaledb_container.get_exposed_port(5432)))
     monkeypatch.setenv("MCP_DB_NAME", "homelab")
@@ -108,6 +115,77 @@ def test_healthz_has_no_wiki_dependency(
         assert healthz.status_code == 200
         assert healthz.json()["status"] == "ok"
         assert "wiki" not in healthz.json()
+
+
+def test_the_bridge_does_not_come_up_without_its_first_hidden_list(
+    app_env: None, policy_gateway: respx.MockRouter
+) -> None:
+    policy_gateway["hidden"].respond(503)
+    app = server.build_app()
+    with pytest.raises(RuntimeError, match="hidden_list_unavailable"), TestClient(app):
+        pass
+
+
+def test_the_hidden_list_is_fetched_before_the_bridge_is_ready_and_refreshed_while_it_runs(
+    app_env: None, policy_gateway: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(visibility, "REFRESH_SECONDS", 0.05)
+    app = server.build_app()
+    with TestClient(app) as client:
+        assert client.get("/healthz").status_code == 200
+        assert policy_gateway["hidden"].call_count >= 1
+        assert visibility.visible("14/0/1") is False
+
+        policy_gateway["hidden"].respond(json={"result": {"1/2/3": "now this one"}})
+        deadline = time.monotonic() + 5
+        while visibility.visible("1/2/3") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert visibility.visible("1/2/3") is False
+        assert visibility.visible("14/0/1") is True
+
+
+async def test_a_named_hidden_address_is_an_ordinary_result(
+    db_pool: None, clean_context: None
+) -> None:
+    """Not a refusal and not an error: the caller reads a status and the rule's reason."""
+    metrics_module.reset()
+    structlog.contextvars.bind_contextvars(client_id="lares-read")
+    async with Client(server.mcp) as client:
+        result = await client.call_tool(
+            "get_current_state", {"domain": "knx", "identifier": "14/0/1"}
+        )
+    assert result.is_error is False
+    assert result.data == {"status": "hidden", "ga": "14/0/1", "reason": HIDDEN_REASON}
+    registry = metrics_module.get().registry
+    assert (
+        registry.get_sample_value(
+            "lares_mcp_bridge_tool_calls_total",
+            {"tool": "get_current_state", "client_id": "lares-read", "outcome": "ok"},
+        )
+        == 1
+    )
+    assert (
+        registry.get_sample_value(
+            "lares_mcp_bridge_read_hidden_total", {"tool": "get_current_state"}
+        )
+        == 1
+    )
+
+
+async def test_the_tools_that_take_an_address_say_what_hidden_means() -> None:
+    async with Client(server.mcp) as client:
+        by_name = {t.name: t for t in await client.list_tools()}
+    for name in (
+        "get_current_state",
+        "query_knx_events",
+        "subscribe_nats",
+        "query_timeseries",
+        "get_episode",
+        "set_verdict",
+    ):
+        description = by_name[name].description or ""
+        assert 'status: "hidden"' in description, name
+        assert "final" in description, name
 
 
 async def test_all_tools_registered() -> None:

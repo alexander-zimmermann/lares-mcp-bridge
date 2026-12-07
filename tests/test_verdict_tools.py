@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import psycopg
 import pytest
+import respx
 
-from lares_mcp_bridge import db
+from lares_mcp_bridge import db, visibility
 from lares_mcp_bridge.config import Settings
 from lares_mcp_bridge.tools import episodes, runs, verdicts
 
@@ -233,7 +234,7 @@ async def test_an_ambiguous_or_missing_address_is_refused(clean_verdicts: None) 
 
 
 async def test_read_only_server_serves_reads_and_refuses_both_verdicts(
-    settings: Settings,
+    settings: Settings, policy_gateway: respx.MockRouter
 ) -> None:
     """Without write credentials the server keeps querying and says plainly
     why it cannot record a verdict — a missing secret must not take the read
@@ -241,6 +242,7 @@ async def test_read_only_server_serves_reads_and_refuses_both_verdicts(
     read_only = settings.model_copy(update={"db_write_username": "", "db_write_password": ""})
     await db.init_pool(read_only)
     assert await db.init_write_pool(read_only) is None
+    await visibility.init(read_only)
     try:
         listed = await episodes.list_episodes(days=365)
         assert listed["row_count"] > 0
@@ -254,4 +256,5 @@ async def test_read_only_server_serves_reads_and_refuses_both_verdicts(
         with pytest.raises(RuntimeError, match="MCP_DB_WRITE_USERNAME"):
             await verdicts.set_verdict(enduser_id=None, target="run", verdict="helpful")
     finally:
+        await visibility.close()
         await db.close_pool()

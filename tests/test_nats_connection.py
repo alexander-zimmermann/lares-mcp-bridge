@@ -11,7 +11,7 @@ from structlog.testing import capture_logs
 from lares_mcp_bridge import nats as nats_module
 from lares_mcp_bridge.config import Settings
 
-from .support import GATEWAY_KEY, SITE_FILE
+from .support import GATEWAY_KEY, POLICY_GATEWAY_URL, SITE_FILE
 
 
 class FakeClient:
@@ -41,6 +41,7 @@ async def _connected(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         db_username="unused",
         db_password="unused",
         gateway_key=GATEWAY_KEY,
+        policy_gateway_url=POLICY_GATEWAY_URL,
         nats_servers="nats://unused:4222",
     )
     await nats_module.init(settings)

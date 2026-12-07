@@ -22,7 +22,7 @@ import respx
 from lares_mcp_bridge.config import Settings
 from lares_mcp_bridge.tools import wiki
 
-from .support import GATEWAY_KEY, SITE_FILE
+from .support import GATEWAY_KEY, POLICY_GATEWAY_URL, SITE_FILE
 
 WIKI_URL = "http://wiki-js.wiki-js.svc"
 TOKEN = "eyJhbGciOiJSUzI1NiJ9.test.token"
@@ -64,6 +64,7 @@ def _settings(
         db_username="x",
         db_password="x",
         gateway_key=GATEWAY_KEY,
+        policy_gateway_url=POLICY_GATEWAY_URL,
         nats_enabled=False,
         wikijs_url=wikijs_url,
         wikijs_token_file=wikijs_token_file,

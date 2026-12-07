@@ -17,7 +17,7 @@ import respx
 from lares_mcp_bridge.config import Settings
 from lares_mcp_bridge.tools import trigger
 
-from .support import GATEWAY_KEY, SITE_FILE, TRIGGER_KEY, TRIGGER_URL
+from .support import GATEWAY_KEY, POLICY_GATEWAY_URL, SITE_FILE, TRIGGER_KEY, TRIGGER_URL
 
 
 def _settings(trigger_url: str | None = None, trigger_key_file: str | None = None) -> Settings:
@@ -28,6 +28,7 @@ def _settings(trigger_url: str | None = None, trigger_key_file: str | None = Non
         db_username="x",
         db_password="x",
         gateway_key=GATEWAY_KEY,
+        policy_gateway_url=POLICY_GATEWAY_URL,
         nats_enabled=False,
         trigger_url=trigger_url,
         trigger_key_file=trigger_key_file,

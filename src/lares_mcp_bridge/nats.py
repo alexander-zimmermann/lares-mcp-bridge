@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -124,8 +125,17 @@ async def last_msg(stream: str, subject: str) -> StateMsg | None:
     )
 
 
-async def tail(subject: str, duration_s: float, max_messages: int = 200) -> list[StateMsg]:
-    """Collect live messages on ``subject`` for a bounded window via a core subscription."""
+async def tail(
+    subject: str,
+    duration_s: float,
+    max_messages: int = 200,
+    keep: Callable[[str], bool] | None = None,
+) -> list[StateMsg]:
+    """Collect live messages on ``subject`` for a bounded window via a core subscription.
+
+    With ``keep``, a message is collected only when its subject passes; one
+    that does not takes no place among ``max_messages``.
+    """
     nc = _require_nc()
     queue: asyncio.Queue[Any] = asyncio.Queue()
 
@@ -145,6 +155,8 @@ async def tail(subject: str, duration_s: float, max_messages: int = 200) -> list
                 msg = await asyncio.wait_for(queue.get(), timeout=remaining)
             except TimeoutError:  # nats.errors.TimeoutError subclasses the builtin
                 break
+            if keep is not None and not keep(msg.subject):
+                continue
             out.append(StateMsg(subject=msg.subject, data=msg.data or b"", ts=datetime.now(UTC)))
     finally:
         with contextlib.suppress(Exception):
