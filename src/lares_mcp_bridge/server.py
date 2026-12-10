@@ -704,7 +704,7 @@ async def get_current_knx(
     function: str | None = None,
     name: str | None = None,
     only_active: bool = False,
-    limit: int = 200,
+    limit: int = 256,
 ) -> dict[str, Any]:
     """Current value of KNX group addresses matching a filter, read live from NATS.
 
@@ -723,13 +723,24 @@ async def get_current_knx(
     on?" from ``status`` rows. ``only_active=True`` returns only GAs whose
     current value is "on" and that are not commands.
 
+    Each state also carries ``writable``: a device acts on a write to that
+    address, so its name is one to pass to ``write_knx``. Whether a write is
+    allowed, ``write_knx`` answers; the flag does not.
+
+    A row with ``value: null`` is a writable address with no retained
+    telegram, e.g. a room setpoint nobody changed lately. The stream keeps a
+    limited history, so ``null`` does not say the address was never written,
+    and it is no state and no previous value: the state is the ``-Status``
+    row of the same device, where it has one. Any other GA without a retained
+    telegram is left out.
+
     For "is a light on in this room / on this floor / in the house?" read the
     collective statuses first: ``name="Beleuchtung-Status"`` with
     ``function="Allgemein"`` gives one row per room, floor, building and
     estate. Ask for the lamps themselves (``function="Beleuchtung"``) only to
     name which one.
 
-    ``limit`` (default 200) bounds the states returned, after every filter;
+    ``limit`` (default 256) bounds the states returned, after every filter;
     ``truncated: true`` means more matched: raise ``limit`` or narrow the filter.
     """
     return await live_tools.get_current_knx(

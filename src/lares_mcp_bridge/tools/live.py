@@ -415,7 +415,7 @@ async def get_current_knx(
     function: str | None = None,
     name: str | None = None,
     only_active: bool = False,
-    limit: int = 200,
+    limit: int = 256,
 ) -> dict[str, Any]:
     """Current value of KNX group addresses matching a filter, read live from NATS.
 
@@ -427,8 +427,14 @@ async def get_current_knx(
 
     Filters (all optional, AND-combined) resolve the relevant GAs via the
     catalog: ``room`` (exact), ``function`` (exact, e.g. ``"Beleuchtung"``),
-    ``name`` (substring, ``ILIKE``). GAs with no retained NATS message are
-    omitted.
+    ``name`` (substring, ``ILIKE``). Every state carries the catalog's
+    ``writable`` flag: a device acts on a write to the address. Whether a
+    write is allowed is ``write_knx``'s answer, not this flag's. A GA with no
+    retained NATS message is omitted, unless it is writable and no
+    ``-Status``: that one is returned with ``value`` and ``age_seconds``
+    ``None``, so its name can be written to. The stream keeps a limited
+    history: ``None`` says that no telegram is retained, not that none was
+    ever sent, and it is no state and no previous value.
 
     Every state carries its ``role``: ``status`` for a ``-Status`` datapoint,
     ``command`` for the datapoint it reports on (``Ein/Aus`` next to
@@ -439,7 +445,8 @@ async def get_current_knx(
     true or a number > 0) and that report a state, never a command.
 
     ``limit`` bounds the states returned, after every filter; ``truncated``
-    says that more matched than were returned.
+    says that more matched than were returned. The default is the 256
+    addresses of one middle group.
     """
     cap = db.row_cap(limit)
     where: list[sql.Composable] = [db.visible("ga")]
@@ -454,7 +461,8 @@ async def get_current_knx(
         where.append(sql.SQL("name ILIKE %s"))
         params.append(f"%{name}%")
     catalog_sql = sql.SQL(
-        "SELECT ga, name AS ga_name, room, function, dpt FROM ga_catalog WHERE {where} ORDER BY ga"
+        "SELECT ga, name AS ga_name, room, function, dpt, writable FROM ga_catalog"
+        " WHERE {where} ORDER BY ga"
     ).format(where=sql.SQL(" AND ").join(where))
     matched = await db.read(
         "get_current_knx", "ga_catalog", catalog_sql, params, overflow="truncate"
@@ -478,10 +486,15 @@ async def get_current_knx(
     states: list[dict[str, Any]] = []
     for row in catalog:
         current = by_ga.get(row["ga"])
-        if current is None:
-            continue  # never retained on NATS
-        value, ts = current
         role = roles[row["ga_name"]]
+        if current is None:
+            # No telegram retained: shown only where a device acts on a write, so its name is found
+            if not row["writable"] or role == "status":
+                continue
+            value, age = None, None
+        else:
+            value, ts = current
+            age = round(_age_seconds(ts), 1)
         if only_active and (role == "command" or not _is_on(value)):
             continue
         states.append(
@@ -491,8 +504,9 @@ async def get_current_knx(
                 "room": row["room"],
                 "function": row["function"],
                 "role": role,
+                "writable": row["writable"],
                 "value": value,
-                "age_seconds": round(_age_seconds(ts), 1),
+                "age_seconds": age,
             }
         )
 
@@ -503,8 +517,11 @@ async def get_current_knx(
         "filter": filter_used,
         "states": returned,
         "note": (
-            "current value per GA from NATS (last message); GAs without one are omitted; "
-            "a command's value is the last order sent, the device's state is its -Status sibling"
+            "current value per GA from NATS (last retained message); a command's value is the "
+            "last order sent, the device's state is its -Status sibling; writable: a device acts "
+            "on a write to the address, write_knx says whether a write is allowed; value null: no "
+            "telegram is retained for a writable address, which is not 'never sent', and null is "
+            "no state and no previous value; any other GA without a message is omitted"
         ),
     }
 
