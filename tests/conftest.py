@@ -146,7 +146,8 @@ def _seed(conn: psycopg.Connection) -> None:
             function    TEXT,
             description TEXT,
             dpt         TEXT NOT NULL,
-            updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+            updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+            writable    BOOLEAN NOT NULL DEFAULT false
         )
         """
     )
@@ -275,15 +276,32 @@ def _seed(conn: psycopg.Connection) -> None:
         """
     )
 
-    # The function the policy gateway's list hides: a window contact in a room
-    # that has visible channels too, and a room nothing else is in. `9/9/9`
-    # writes telegrams the catalog does not know. Their telegrams are five
-    # hours old, before the first seeded reading.
+    # A floor heating whose lock, setpoint and valve status the catalog marks writable
     conn.execute(
         """
-        INSERT INTO ga_catalog (ga, name, room, function, dpt) VALUES
-            ('14/0/1', 'Alarm.GF.LivingRoom.Window', 'LivingRoom', 'Alarm', '1.019'),
-            ('14/0/2', 'Alarm.GF.Vault.Door',        'Vault',      'Alarm', '1.019')
+        INSERT INTO ga_catalog (ga, name, room, function, dpt, writable) VALUES
+            ('6/3/0', 'Climate.1F.Bathroom.Heating.Lock',            'Bathroom', 'Climate',
+             '1.003', true),
+            ('6/3/1', 'Climate.1F.Bathroom.Heating.Valve-Status',    'Bathroom', 'Climate',
+             '5.001', true),
+            ('6/3/2', 'Climate.1F.Bathroom.Heating.Setpoint',        'Bathroom', 'Climate',
+             '9.001', true),
+            ('6/3/3', 'Climate.1F.Bathroom.Heating.Setpoint-Status', 'Bathroom', 'Climate',
+             '9.001', false),
+            ('6/3/4', 'Climate.1F.Bathroom.Heating.Active',          'Bathroom', 'Climate',
+             '1.011', false)
+        """
+    )
+
+    # The function the policy gateway's list hides: a window contact in a room
+    # that has visible channels too, and a room nothing else is in, whose door
+    # is writable. `9/9/9` writes telegrams the catalog does not know. Their
+    # telegrams are five hours old, before the first seeded reading.
+    conn.execute(
+        """
+        INSERT INTO ga_catalog (ga, name, room, function, dpt, writable) VALUES
+            ('14/0/1', 'Alarm.GF.LivingRoom.Window', 'LivingRoom', 'Alarm', '1.019', false),
+            ('14/0/2', 'Alarm.GF.Vault.Door',        'Vault',      'Alarm', '1.019', true)
         """
     )
     conn.execute(

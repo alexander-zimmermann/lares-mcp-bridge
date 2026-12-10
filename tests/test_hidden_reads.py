@@ -136,6 +136,15 @@ async def test_get_current_knx_shows_no_hidden_address(
     assert named["states"] == []
 
 
+async def test_get_current_knx_shows_no_hidden_address_without_a_telegram(
+    db_pool: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The vault's door is writable and has no retained telegram.
+    _retained(monkeypatch, {})
+    assert (await live.get_current_knx(room="Vault"))["states"] == []
+    assert (await live.get_current_knx(name="Door"))["states"] == []
+
+
 # =====================================================================
 # subscribe_nats
 # =====================================================================

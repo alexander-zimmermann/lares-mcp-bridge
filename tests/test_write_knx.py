@@ -425,3 +425,19 @@ async def test_a_value_of_another_kind_is_never_read_as_a_boolean(
         )
     assert result.is_error is True
     assert bridge.commands == []
+
+
+async def test_the_null_of_an_address_without_a_telegram_is_no_value_to_write(
+    db_pool: None, caller: None, execute_mode: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``get_current_knx`` shows such an address with ``value: null``; an undo must not write it."""
+    bridge = KnxNatsBridge(monkeypatch, answer={"outcome": "accepted"})
+    async with Client(server.mcp) as client:
+        result = await client.call_tool(
+            "write_knx",
+            {"name": "Climate.1F.Bathroom.Heating.Setpoint", "value": None},
+            raise_on_error=False,
+        )
+    assert result.is_error is True
+    assert "validation errors for call[write_knx]\nvalue." in result.content[0].text
+    assert bridge.commands == []

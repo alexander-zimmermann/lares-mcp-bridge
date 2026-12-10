@@ -434,3 +434,102 @@ async def test_get_current_knx_command_role_survives_a_narrow_filter(
     assert out["states"][0]["role"] == "command"
     out = await live.get_current_knx(name="Dim-Absolute", only_active=True)
     assert out["count"] == 0
+
+
+# Bathroom heating (6/3/x): only the setpoint's status has a retained telegram.
+def _patch_bathroom(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_last_msg(monkeypatch, {"knx.6.3.3": _msg("knx.6.3.3", {"value": 21})})
+
+
+async def test_get_current_knx_shows_a_writable_address_without_a_telegram(
+    db_pool: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_bathroom(monkeypatch)
+    out = await live.get_current_knx(room="Bathroom", name="Setpoint")
+    assert [
+        (s["ga"], s["name"], s["role"], s["value"], s["age_seconds"]) for s in out["states"]
+    ] == [
+        ("6/3/2", "Climate.1F.Bathroom.Heating.Setpoint", "command", None, None),
+        (
+            "6/3/3",
+            "Climate.1F.Bathroom.Heating.Setpoint-Status",
+            "status",
+            21,
+            pytest.approx(0, abs=5),
+        ),
+    ]
+
+
+async def test_get_current_knx_rows_without_a_telegram_are_the_writable_ones_that_are_no_status(
+    db_pool: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_bathroom(monkeypatch)
+    out = await live.get_current_knx(room="Bathroom")
+    # Left out: Valve-Status (writable, a status) and Active (not writable).
+    assert [(s["name"].rsplit(".", 1)[1], s["role"], s["value"]) for s in out["states"]] == [
+        ("Lock", "reading", None),
+        ("Setpoint", "command", None),
+        ("Setpoint-Status", "status", 21),
+    ]
+
+
+async def test_get_current_knx_a_role_does_not_depend_on_a_retained_telegram(
+    db_pool: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The stream drops a telegram after its retention; the row must not change its role then.
+    _patch_last_msg(monkeypatch, {"knx.6.3.0": _msg("knx.6.3.0", {"value": False})})
+    retained = await live.get_current_knx(name="Heating.Lock")
+    _patch_last_msg(monkeypatch, {})
+    dropped = await live.get_current_knx(name="Heating.Lock")
+    assert [(s["role"], s["value"]) for s in retained["states"]] == [("reading", False)]
+    assert [(s["role"], s["value"]) for s in dropped["states"]] == [("reading", None)]
+
+
+async def test_get_current_knx_only_active_shows_no_row_without_a_telegram(
+    db_pool: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_bathroom(monkeypatch)
+    out = await live.get_current_knx(room="Bathroom", only_active=True)
+    assert [s["name"].rsplit(".", 1)[1] for s in out["states"]] == ["Setpoint-Status"]
+
+
+async def test_get_current_knx_limit_counts_rows_without_a_telegram(
+    db_pool: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_bathroom(monkeypatch)
+    out = await live.get_current_knx(room="Bathroom", limit=2)
+    assert [s["ga"] for s in out["states"]] == ["6/3/0", "6/3/2"]
+    assert out["count"] == 2
+    assert out["truncated"] is True
+    out = await live.get_current_knx(room="Bathroom", limit=3)
+    assert out["truncated"] is False
+
+
+async def test_get_current_knx_note_says_null_is_not_never_sent_and_no_previous_value(
+    db_pool: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_bathroom(monkeypatch)
+    note = (await live.get_current_knx(room="Bathroom"))["note"]
+    assert "no telegram is retained" in note
+    assert "not 'never sent'" in note
+    assert "no previous value" in note
+
+
+async def test_get_current_knx_every_row_carries_the_catalog_flag(
+    db_pool: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_last_msg(
+        monkeypatch,
+        {
+            "knx.6.3.0": _msg("knx.6.3.0", {"value": False}),
+            "knx.6.3.1": _msg("knx.6.3.1", {"value": 40}),
+            "knx.6.3.4": _msg("knx.6.3.4", {"value": True}),
+        },
+    )
+    out = await live.get_current_knx(room="Bathroom")
+    assert [(s["name"].rsplit(".", 1)[1], s["writable"], s["value"]) for s in out["states"]] == [
+        ("Lock", True, False),
+        ("Valve-Status", True, 40),
+        ("Setpoint", True, None),
+        ("Active", False, True),
+    ]

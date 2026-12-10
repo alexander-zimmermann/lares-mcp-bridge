@@ -76,7 +76,7 @@ behind high-level questions:
 | Tool                                          | What it does                                                                                                  |
 | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `get_current_state(domain, identifier)`       | Last retained message for a domain (`knx`/`heating`/`dhw`/`solar`/`wallbox`) with freshness metadata.         |
-| `get_current_knx(room, function, name, …)`    | Current value per matching KNX group address with its role (status / command / reading) — answers "which lights are on right now?". |
+| `get_current_knx(room, function, name, …)`    | Current value per matching KNX group address with its role (status / command / reading) and the catalog's `writable` flag — answers "which lights are on right now?". A writable address without a retained telegram is listed with `value: null`, so `write_knx` finds its name. |
 | `subscribe_nats(subject, duration_seconds)`   | Tails an allowlisted NATS subject for a short bounded window.                                                  |
 
 **KNX write** (one value onto the bus through [knx-nats-bridge](https://github.com/alexander-zimmermann/knx-nats-bridge); requires `MCP_NATS_ENABLED=true`, and `MCP_WRITE_KNX_MODE=execute` to send anything)
@@ -365,7 +365,8 @@ docker run --rm -p 8080:8080 \
 
 The domain tools (`query_room_climate`, `query_knx_events`, `get_current_knx`)
 need a Postgres `ga_catalog` table that maps each KNX group address to a name,
-room, function, and description. The catalog is generated from the ETS
+room, function, and description, and carries the catalog's `writable` flag
+(`get_current_knx` reads it). The catalog is generated from the ETS
 `.knxproj` file by
 [knx-nats-bridge](https://github.com/alexander-zimmermann/knx-nats-bridge),
 which also ships the import job that writes it into Postgres (the importer
