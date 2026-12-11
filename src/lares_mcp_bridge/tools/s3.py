@@ -15,7 +15,7 @@ groups the listing one ``/`` below the prefix, which is how a stream that
 stopped writing shows: its newest object is older than its neighbours'.
 
 boto3 is synchronous; every call runs in a worker thread. One shared client,
-opened in the app lifespan like the wiki's; both key halves arrive as
+opened in the app lifespan like the backup server's; both key halves arrive as
 mounted Secret files.
 """
 

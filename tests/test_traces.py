@@ -99,7 +99,7 @@ async def test_a_started_run_continues_the_call_that_asked_for_it(
     (request,) = [s for s in _under(spans, span) if s.kind is SpanKind.CLIENT]
     assert request.context is not None
     assert parent_id == f"{request.context.span_id:016x}"
-    # It names the host, never the path: a wiki page or a backup id is a tool's argument.
+    # It names the host, never the path: a backup id is a tool's argument.
     assert request.attributes is not None
     assert (
         request.attributes["http.url"] == "http://lares-agent-trigger.agents.svc.cluster.local:8080"

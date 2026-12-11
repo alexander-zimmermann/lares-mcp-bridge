@@ -4,11 +4,11 @@ FastMCP opens a SERVER span per request on its own (``tools/call <tool>``)
 and continues a ``traceparent`` the caller put in the request's ``_meta``; it
 only needs a provider to export through. The server names the caller on that
 span. Under it the database queries and the outgoing HTTP calls (the trigger,
-the wiki, the backup server) become children through psycopg's and httpx's
+the backup server) become children through psycopg's and httpx's
 instrumentation, and httpx sends ``traceparent`` on, so a run ``start_run``
 asks for hangs under the call that asked. A span carries names and numbers,
 never a query's parameters or a tool's arguments: an outgoing call names its
-host, not its path or query, where a wiki page or a backup id would sit.
+host, not its path or query, where a backup id would sit.
 
 New traces are kept at the platform's sampling ratio, decided by trace id;
 a trace that arrives sampled stays sampled. Without ``MCP_TRACING_ENDPOINT``

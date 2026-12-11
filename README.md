@@ -85,31 +85,6 @@ behind high-level questions:
 | ------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `write_knx(name, value)`  | Writes `value` to the group address the catalog names `name` and answers with the outcome and the previous value. In shadow mode, the default, it does everything except send. See [KNX write](#knx-write). |
 
-**Wiki** (the house's human-written references in [Wiki.js](https://js.wiki/); the reads require `MCP_WIKIJS_URL` + `MCP_WIKIJS_TOKEN_FILE`, the write additionally `MCP_WIKIJS_WRITE_TOKEN_FILE`)
-
-| Tool                                   | What it does                                                                                                        |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `search_wiki(query)`                   | Title/description/path search (`pages.search`); returns ids and paths to read.                                      |
-| `get_wiki_page(path \| page_id)`       | One page in full — raw Markdown `content` plus title, tags and dates. Locale comes from the page, never hardcoded.  |
-| `list_wiki_pages()`                    | The table of contents (`pages.list`): id, path, locale, title, description, `updated_at` of every readable page.     |
-| `update_wiki_page(path, content, title)` | Creates the page at `path` in `MCP_WIKIJS_LOCALE`, or replaces content and title of the page there. An update keeps the page's description, tags and publish flag (a publish window set in the editor is cleared); the previous revision stays in the page's history. |
-
-The read key is read-only by construction: its Wiki.js group carries exactly
-`read:pages` and `read:source`. Wiki.js 2.x guards the GraphQL `pages.single` /
-`pages.singleByPath` queries with the `manage:pages` *edit* permission, so page
-content is read from the source view (`GET /s/<locale>/<path>`, `read:source`)
-instead — the one read-only route to raw content.
-
-The write runs under a second key whose group carries `read:pages` and
-`write:pages` and nothing else — no delete, no move, no styles or scripts. It
-is meant for a gateway route of its own that serves
-`update_wiki_page` only, so no run that only reads ever holds it. Wiki.js
-resets whatever an update leaves out (an omitted publish flag unpublishes the
-page, omitted tags fail the update), so the tool reads the page's row first and
-carries those fields over. A write answers with the raw page row, which has
-`localeCode` and no `locale`, so the tool never selects `locale` there and
-reports the configured one.
-
 **Backups** (the [Proxmox Backup Server](https://pbs.proxmox.com/); requires `MCP_PBS_URL` + `MCP_PBS_TOKEN_ID` + `MCP_PBS_TOKEN_FILE`)
 
 | Tool                                                       | What it does                                                                                       |
@@ -178,7 +153,7 @@ hidden too, so a catalog import in progress hides rather than shows.
 past the guard. The bridge holds the candidate to the visible addresses
 instead: the engine resolves its channels among them and measures no other. A
 candidate for the volume watchdog still counts every episode the engine wrote.
-The wiki and the UniFi events carry no group address.
+The UniFi events carry no group address.
 
 ### KNX write
 
@@ -312,10 +287,6 @@ All settings are environment variables, prefixed with `MCP_`:
 | `MCP_LIVE_STALE_SECONDS`             | `600`                       | Age after which cyclic live state is flagged `stale`           |
 | `MCP_SUBSCRIBE_MAX_SECONDS`          | `30`                        | Hard cap for `subscribe_nats` windows                          |
 | `MCP_WRITE_KNX_MODE`                 | `shadow`                    | `shadow`: `write_knx` sends nothing; `execute`: it writes to the bus |
-| `MCP_WIKIJS_URL`                     | —                           | Wiki.js base URL; with the token file enables the wiki tools   |
-| `MCP_WIKIJS_TOKEN_FILE`              | —                           | Read-only Wiki.js API key from a mounted file                  |
-| `MCP_WIKIJS_WRITE_TOKEN_FILE`        | —                           | Wiki.js API key with `write:pages`; enables `update_wiki_page` |
-| `MCP_WIKIJS_LOCALE`                  | `en`                        | Locale `update_wiki_page` looks pages up in and creates them in |
 | `MCP_PBS_URL`                        | —                           | Proxmox Backup Server base URL (`https://<host>:8007`)         |
 | `MCP_PBS_TOKEN_ID`                   | —                           | API token id, `<user>@<realm>!<token name>`                    |
 | `MCP_PBS_TOKEN_FILE`                 | —                           | The token's secret from a mounted file                         |
@@ -340,7 +311,7 @@ With `MCP_TRACING_ENDPOINT` set, every request is one trace exported over OTLP/H
 ### Operational endpoints
 
 - `GET /livez` — liveness: process is up; never depends on DB/NATS health.
-- `GET /healthz` — readiness/deep health: 503 when the database is unreachable; reports NATS connectivity when the live tools are enabled. Neither the wiki, the backup server nor the object store is part of it — their outage fails their tools, not the pod. The policy gateway is not part of it either: the bridge needs it to start, and keeps its last hidden list when it goes away.
+- `GET /healthz` — readiness/deep health: 503 when the database is unreachable; reports NATS connectivity when the live tools are enabled. Neither the backup server nor the object store is part of it — their outage fails their tools, not the pod. The policy gateway is not part of it either: the bridge needs it to start, and keeps its last hidden list when it goes away.
 - `GET :9090/metrics` — Prometheus metrics (tool calls per client, DB query durations, NATS fetches, calls that named a hidden address).
 
 ### Container image
@@ -382,7 +353,7 @@ uv run mypy src
 uv run pytest -q
 ```
 
-Tests use [`testcontainers`](https://testcontainers-python.readthedocs.io/) to spin up a real TimescaleDB instance — no DB mocks — and a real rustfs for the storage tools; external HTTP (Wiki.js, the backup server, the trigger, the policy gateway) is faked with `respx`.
+Tests use [`testcontainers`](https://testcontainers-python.readthedocs.io/) to spin up a real TimescaleDB instance — no DB mocks — and a real rustfs for the storage tools; external HTTP (the backup server, the trigger, the policy gateway) is faked with `respx`.
 
 ## License
 
