@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import time
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -53,10 +52,6 @@ EXPECTED_TOOLS = {
     "backtest_fault",
     "get_memory",
     "append_memory",
-    "search_wiki",
-    "get_wiki_page",
-    "list_wiki_pages",
-    "update_wiki_page",
     "list_pbs_datastores",
     "list_pbs_snapshots",
     "list_pbs_tasks",
@@ -99,23 +94,6 @@ def test_the_probes_answer_and_everything_else_needs_the_gateway(app_env: None) 
         # No discovery: the gateway runs the sign-in, the bridge only checks its key.
         assert client.get("/.well-known/oauth-protected-resource").status_code == 401
         assert client.post("/mcp", json={}).status_code == 401
-
-
-def test_healthz_has_no_wiki_dependency(
-    app_env: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Wiki configured: readiness stays DB-gated and never reports or contacts the wiki."""
-    token_file = tmp_path / "wikijs-token"
-    token_file.write_text("not-a-real-key\n", encoding="utf-8")
-    monkeypatch.setenv("MCP_WIKIJS_URL", "http://127.0.0.1:9")  # never contacted
-    monkeypatch.setenv("MCP_WIKIJS_TOKEN_FILE", str(token_file))
-
-    app = server.build_app()
-    with TestClient(app) as client:
-        healthz = client.get("/healthz")
-        assert healthz.status_code == 200
-        assert healthz.json()["status"] == "ok"
-        assert "wiki" not in healthz.json()
 
 
 def test_the_bridge_does_not_come_up_without_its_first_hidden_list(

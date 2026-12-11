@@ -8,7 +8,7 @@ only carries a request to the trigger's API (``POST /api/runs``,
 trigger answered. A refusal comes back as an error in the trigger's own
 words, so the caller can say why nothing happened.
 
-One shared httpx client, opened in the app lifespan like the wiki's; the key
+One shared httpx client, opened in the app lifespan like the backup server's; the key
 arrives as a mounted Secret file.
 """
 

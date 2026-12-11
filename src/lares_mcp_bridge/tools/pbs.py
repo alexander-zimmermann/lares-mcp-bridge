@@ -16,7 +16,7 @@ PBS speaks epoch seconds; everything here leaves as ISO 8601 in UTC, like the
 database tools' timestamps. A job that never ran has no last state, and that
 is reported as ``None``, never as a success.
 
-One shared httpx client, opened in the app lifespan like the wiki's; the
+One shared httpx client, opened in the app lifespan; the
 token secret arrives as a mounted Secret file. TLS is verified: the PBS
 serves its ACME certificate on the name it is reached by.
 """

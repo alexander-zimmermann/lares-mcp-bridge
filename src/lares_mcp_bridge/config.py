@@ -84,16 +84,6 @@ class Settings(BaseSettings):
     # only `execute` puts a value on the bus. Unset is shadow.
     write_knx_mode: WriteKnxMode = "shadow"
 
-    # Wiki.js: read-only page access for the wiki tools. Both must be set (one
-    # alone is a config error); the API key arrives as a mounted Secret file.
-    wikijs_url: str | None = None
-    wikijs_token_file: str | None = None
-    # The one wiki write, under a key of its own whose group may write pages;
-    # it needs the URL above. A page it creates lives in this locale, and an
-    # existing page is looked up there.
-    wikijs_write_token_file: str | None = None
-    wikijs_locale: str = "en"
-
     # Proxmox Backup Server: the backup tools read through an API token with
     # the Audit role. All three must be set (a part alone is a config error);
     # the token id is `<user>@<realm>!<token name>`, its secret a mounted file.
@@ -145,18 +135,6 @@ class Settings(BaseSettings):
         return self
 
     @model_validator(mode="after")
-    def _check_wikijs_config(self) -> Settings:
-        if bool(self.wikijs_url) != bool(self.wikijs_token_file):
-            raise ValueError("MCP_WIKIJS_URL and MCP_WIKIJS_TOKEN_FILE must be set together")
-        return self
-
-    @model_validator(mode="after")
-    def _check_wikijs_write_config(self) -> Settings:
-        if self.wikijs_write_token_file and not self.wikijs_url:
-            raise ValueError("MCP_WIKIJS_WRITE_TOKEN_FILE needs MCP_WIKIJS_URL")
-        return self
-
-    @model_validator(mode="after")
     def _check_pbs_config(self) -> Settings:
         parts = (self.pbs_url, self.pbs_token_id, self.pbs_token_file)
         if any(parts) and not all(parts):
@@ -199,14 +177,6 @@ class Settings(BaseSettings):
     @property
     def db_write_enabled(self) -> bool:
         return bool(self.db_write_username and self.db_write_password)
-
-    @property
-    def wikijs_enabled(self) -> bool:
-        return bool(self.wikijs_url and self.wikijs_token_file)
-
-    @property
-    def wikijs_write_enabled(self) -> bool:
-        return bool(self.wikijs_url and self.wikijs_write_token_file)
 
     @property
     def pbs_enabled(self) -> bool:

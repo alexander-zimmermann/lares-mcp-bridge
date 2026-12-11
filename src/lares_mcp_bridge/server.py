@@ -65,7 +65,6 @@ from .tools import sources as sources_tools
 from .tools import timeseries as timeseries_tools
 from .tools import trigger as trigger_tools
 from .tools import verdicts as verdict_tools
-from .tools import wiki as wiki_tools
 from .tools.episodes import EpisodeState
 from .tools.runs import RunStatus, SubjectKind
 from .tools.timeseries import Aggregation
@@ -858,66 +857,6 @@ async def append_memory(use_case: str, line: str) -> dict[str, Any]:
 
 
 @mcp.tool()
-async def search_wiki(query: str) -> dict[str, Any]:
-    """Search the house wiki — the human-written references: devices, vendor
-    docs digests, how-the-house-works notes.
-
-    Matches ``query`` against page titles, descriptions and paths. Returns
-    ``results`` (``id``, ``path``, ``locale``, ``title``, ``description``) and
-    ``total_hits``; read a hit in full with ``get_wiki_page``. When a search
-    comes up empty, ``list_wiki_pages`` is the table of contents.
-    """
-    return await wiki_tools.search_wiki(query)
-
-
-@mcp.tool()
-async def get_wiki_page(path: str | None = None, page_id: int | None = None) -> dict[str, Any]:
-    """One wiki page in full: its raw ``content`` (Markdown unless
-    ``content_type`` says otherwise) plus title, description, tags and dates.
-
-    Address it by ``path`` as returned by ``search_wiki`` / ``list_wiki_pages``
-    (e.g. ``"basalte/logic-blocks"``) or by numeric ``page_id`` — exactly one
-    of the two. A path that exists in several locales errors with the candidate
-    ids; call again with ``page_id``.
-    """
-    return await wiki_tools.get_wiki_page(path=path, page_id=page_id)
-
-
-@mcp.tool()
-async def list_wiki_pages() -> dict[str, Any]:
-    """Every wiki page the connector may read, ordered by path — ``id``,
-    ``path``, ``locale``, ``title``, ``description``, ``updated_at``.
-
-    The table of contents: use it to see where a topic lives, then read the
-    page with ``get_wiki_page``.
-    """
-    return await wiki_tools.list_wiki_pages()
-
-
-@mcp.tool()
-async def update_wiki_page(path: str, content: str, title: str) -> dict[str, Any]:
-    """Write one page of the house wiki: create it at ``path`` or replace the
-    content and title of the page already there.
-
-    * ``path`` — where the page lives, as ``list_wiki_pages`` shows paths
-      (e.g. ``"haus/wartungsplan"``); no dots or spaces
-    * ``content`` — the whole page in Markdown, not a diff: what is not in it
-      is gone from the page
-    * ``title`` — the page title
-
-    A page that exists keeps its description, tags and whether it is
-    published (a publish window set in the editor is cleared); a new one is
-    published, without tags. Every update leaves the previous revision in the
-    page's history, where a person can restore it. Read the page with
-    ``get_wiki_page`` first when changing one. Returns ``action``
-    (``created`` / ``updated``), ``id``, ``path``, ``locale``, ``title`` and
-    ``updated_at``; a path the key may not write is refused with the wiki's
-    reason.
-    """
-    return await wiki_tools.update_wiki_page(path=path, content=content, title=title)
-
-
-@mcp.tool()
 async def list_pbs_datastores() -> dict[str, Any]:
     """The backup server's datastores, each with whether its backups were
     checked — start here for "do the backups work?".
@@ -1108,11 +1047,6 @@ def build_app() -> Starlette:
             stack.push_async_callback(nats_module.close)
             if _settings.nats_enabled:
                 await nats_module.init(_settings)
-            stack.push_async_callback(wiki_tools.close)
-            if _settings.wikijs_enabled:
-                await wiki_tools.init(_settings)
-            if _settings.wikijs_write_enabled:
-                await wiki_tools.init_writer(_settings)
             stack.push_async_callback(pbs_tools.close)
             if _settings.pbs_enabled:
                 await pbs_tools.init(_settings)
@@ -1133,8 +1067,6 @@ def build_app() -> Starlette:
                 port=_settings.port,
                 metrics_port=_settings.metrics_port,
                 nats_enabled=_settings.nats_enabled,
-                wikijs_enabled=_settings.wikijs_enabled,
-                wikijs_write_enabled=_settings.wikijs_write_enabled,
                 pbs_enabled=_settings.pbs_enabled,
                 s3_enabled=_settings.s3_enabled,
                 trigger_enabled=_settings.trigger_enabled,
