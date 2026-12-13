@@ -477,7 +477,9 @@ async def list_episodes(
                   ago and is still open is included in a short window
     * ``severity`` in the result is the delivery contract 1 (info) / 2
       (warning) / 3 (critical); ``affected`` and ``room`` resolve the group
-      address in the subject against the KNX catalog.
+      address in the subject against the KNX catalog. A PV module, whose
+      subject is its serial, reads in ``affected`` as its portal name with
+      its plane.
     * ``explanation_tldr`` and ``explanation_run_id`` are the newest thing the
       agent platform said about that episode; the run id is what a verdict on
       the explanation is given on.

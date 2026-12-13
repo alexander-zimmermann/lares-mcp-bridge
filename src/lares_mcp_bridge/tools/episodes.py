@@ -37,7 +37,8 @@ _OBSERVATION_LIMIT = 48
 _SIBLING_LIMIT = 50
 
 # `episode_view` resolves a subject against the catalog — the engine says
-# what it names, the view turns that into a channel, a room and a label.
+# what it names, the view turns that into a channel, a room and a label —
+# and a module's serial against the portal's own name for it.
 # The rule lives there once, for this server and the dashboard alike.
 _EPISODE_COLUMNS = sql.SQL(
     """

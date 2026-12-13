@@ -30,6 +30,18 @@ async def test_list_episodes_resolves_subject_against_the_catalog(clean_verdicts
     assert by_subject["ems boiler"]["affected"] == "ems boiler"
 
 
+async def test_a_module_reads_as_its_portal_name_and_its_plane(clean_verdicts: None) -> None:
+    """A module's subject is its serial; what a person reads is the name the
+    portal gave it last and the plane it lies on, in the house's word for that
+    plane. A plane's subject is its own word already."""
+    result = await episodes.list_episodes(days=365)
+    by_subject = {r["subject"]: r for r in result["episodes"]}
+    assert by_subject["1A2B3C4D-01"]["affected"] == "Module 1.1.6 (Ost)"
+    assert by_subject["east"]["affected"] == "east"
+    # On an inverter the site does not declare there is no plane to name.
+    assert by_subject["1A2B3C4E-02"]["affected"] == "Module 3.1.1"
+
+
 async def test_list_episodes_filters_by_state_and_window(clean_verdicts: None) -> None:
     open_only = await episodes.list_episodes(state="open", days=365)
     assert [r["fault"] for r in open_only["episodes"]] == ["silence"]
@@ -37,7 +49,7 @@ async def test_list_episodes_filters_by_state_and_window(clean_verdicts: None) -
 
     ended_only = await episodes.list_episodes(state="ended", days=365)
     assert all(r["ended_at"] is not None for r in ended_only["episodes"])
-    assert ended_only["row_count"] == 5
+    assert ended_only["row_count"] == 8
 
     # The window is an overlap, so the episode that started 5 hours ago and
     # the one that ran three days ago both fall inside a week.

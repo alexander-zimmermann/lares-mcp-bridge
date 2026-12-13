@@ -532,6 +532,59 @@ def _seed(conn: psycopg.Connection) -> None:
         """
     )
 
+    # The portal's modules and the site's planes, mirroring the production
+    # bootstrap.sql: `episode_view` reads a module's name and plane off them.
+    conn.execute(
+        """
+        CREATE TABLE solaredge_module (
+            time             TIMESTAMPTZ      NOT NULL,
+            serial           TEXT             NOT NULL,
+            name             TEXT,
+            inverter_serial  TEXT,
+            string           TEXT,
+            energy_wh        DOUBLE PRECISION,
+            PRIMARY KEY (time, serial)
+        )
+        """
+    )
+    conn.execute("SELECT create_hypertable('solaredge_module', by_range('time'))")
+    conn.execute("CREATE INDEX ON solaredge_module (serial, time DESC)")
+    conn.execute(
+        """
+        CREATE TABLE pv_planes (
+            plane           TEXT             PRIMARY KEY,
+            inverter_id     INTEGER          NOT NULL,
+            inverter_serial TEXT,
+            tilt            DOUBLE PRECISION NOT NULL,
+            azimuth         DOUBLE PRECISION NOT NULL,
+            kwp             DOUBLE PRECISION NOT NULL,
+            updated_at      TIMESTAMPTZ      NOT NULL DEFAULT now(),
+            catalog_name    TEXT
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO pv_planes (plane, inverter_id, inverter_serial, tilt, azimuth, kwp,
+                               catalog_name)
+        VALUES ('West', 1, '1234ABCD-01', 17, 129, 6.4, 'West'),
+               ('East', 2, '5678EF01-02', 17, -51, 6.2, 'Ost')
+        """
+    )
+    # One module on the east plane, renumbered by the portal an hour ago,
+    # and one on an inverter the site does not declare.
+    conn.execute(
+        """
+        INSERT INTO solaredge_module (time, serial, name, inverter_serial, string, energy_wh)
+        VALUES (NOW() - INTERVAL '2 hours', '1A2B3C4D-01', 'Module 1.1.5', '5678EF01-02',
+                'String 1.1', 410),
+               (NOW() - INTERVAL '1 hour',  '1A2B3C4D-01', 'Module 1.1.6', '5678EF01-02',
+                'String 1.1', 480),
+               (NOW() - INTERVAL '1 hour',  '1A2B3C4E-02', 'Module 3.1.1', '9999FFFF-09',
+                'String 3.1', 455)
+        """
+    )
+
     # Verbatim from bootstrap.sql: the readers go through it, so the mirror
     # has to resolve a subject exactly as production does.
     conn.execute(
@@ -554,10 +607,12 @@ SELECT r.id, r.fault, r.subject, r.kind AS entity_kind, r.ref AS entity_ref,
        CASE WHEN r.kind = 'channel' THEN c.ga END   AS channel_ga,
        CASE WHEN r.kind = 'channel' THEN c.name END AS channel_name,
        c.room,
-       -- Falls back the way it always did when the catalog does not know
-       -- the address: the bracketed label, then the subject itself.
+       -- A module's serial reads as its portal name and plane. Anything
+       -- the catalog does not know falls back the way it always did: the
+       -- bracketed label, then the subject itself.
        COALESCE(
            CASE r.kind WHEN 'channel' THEN c.name WHEN 'room' THEN c.room END,
+           m.name || COALESCE(' (' || m.plane || ')', ''),
            substring(r.subject from '\[([^]]+)\]'),
            r.subject
        ) AS affected,
@@ -566,6 +621,16 @@ SELECT r.id, r.fault, r.subject, r.kind AS entity_kind, r.ref AS entity_ref,
        v.verdict, v.decided_at
 FROM resolved r
 LEFT JOIN ga_catalog c ON c.ga = r.ref
+-- A subject that is a module's serial: the newest row the portal sent for
+-- it, and the house's word for the plane its inverter feeds.
+LEFT JOIN LATERAL (
+    SELECT s.name, p.catalog_name AS plane
+    FROM solaredge_module s
+    LEFT JOIN pv_planes p ON p.inverter_serial = s.inverter_serial
+    WHERE r.kind IS NULL AND s.serial = r.subject
+    ORDER BY s.time DESC
+    LIMIT 1
+) m ON true
 LEFT JOIN episode_verdicts v ON v.episode_id = r.id;
         """
     )
@@ -590,6 +655,21 @@ LEFT JOIN episode_verdicts v ON v.episode_id = r.id;
             -- address, here on the floor-ambiguous room.
             ('channel_silence', '1/4/2', NOW() - INTERVAL '60 days',
              NOW() - INTERVAL '60 days', NOW() - INTERVAL '59 days', 2, 5.0, false)
+        """
+    )
+
+    # The PV faults, the way the engine writes them: a module under its
+    # serial, a plane under its slug, neither with an entity.
+    conn.execute(
+        """
+        INSERT INTO episodes (fault, subject, started_at, last_seen_at, ended_at,
+                              severity, peak_score)
+        VALUES ('pv_module_underperformance', '1A2B3C4D-01', NOW() - INTERVAL '21 days',
+                NOW() - INTERVAL '20 days', NOW() - INTERVAL '20 days', 1, 1.3),
+               ('pv_module_underperformance', '1A2B3C4E-02', NOW() - INTERVAL '21 days',
+                NOW() - INTERVAL '20 days', NOW() - INTERVAL '20 days', 1, 1.1),
+               ('pv_underperformance', 'east', NOW() - INTERVAL '21 days',
+                NOW() - INTERVAL '20 days', NOW() - INTERVAL '20 days', 2, 1.6)
         """
     )
 
