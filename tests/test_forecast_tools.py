@@ -22,11 +22,11 @@ async def seeded_pv_forecast(settings: Settings, db_pool: None) -> AsyncIterator
         settings.db_dsn, autocommit=True, row_factory=dict_row
     )
     try:
-        conn.execute("TRUNCATE TABLE mcp_forecasts")
+        conn.execute("TRUNCATE TABLE forecast")
         conn.execute(
             """
-            INSERT INTO mcp_forecasts (forecast_for, source, metric, model,
-                                        forecast_value, forecast_lower, forecast_upper)
+            INSERT INTO forecast (forecast_for, source, metric, model,
+                                  forecast_value, forecast_lower, forecast_upper)
             SELECT
                 NOW() + ((i + 1) || ' hours')::interval,
                 'forecast_solar',
@@ -43,7 +43,7 @@ async def seeded_pv_forecast(settings: Settings, db_pool: None) -> AsyncIterator
     yield
     conn = psycopg.connect(settings.db_dsn, autocommit=True)
     try:
-        conn.execute("TRUNCATE TABLE mcp_forecasts")
+        conn.execute("TRUNCATE TABLE forecast")
     finally:
         conn.close()
 
@@ -65,7 +65,7 @@ async def test_get_pv_forecast_respects_horizon(seeded_pv_forecast: None) -> Non
 async def test_get_pv_forecast_empty_sets_note(settings: Settings, db_pool: None) -> None:
     conn = psycopg.connect(settings.db_dsn, autocommit=True)
     try:
-        conn.execute("TRUNCATE TABLE mcp_forecasts")
+        conn.execute("TRUNCATE TABLE forecast")
     finally:
         conn.close()
     result = await forecasts.get_pv_forecast(hours=48)
@@ -81,11 +81,11 @@ async def seeded_weather_forecast(settings: Settings, db_pool: None) -> AsyncIte
         settings.db_dsn, autocommit=True, row_factory=dict_row
     )
     try:
-        conn.execute("TRUNCATE TABLE mcp_forecasts")
+        conn.execute("TRUNCATE TABLE forecast")
         conn.execute(
             """
-            INSERT INTO mcp_forecasts (forecast_for, source, metric, model,
-                                        forecast_value, forecast_lower, forecast_upper)
+            INSERT INTO forecast (forecast_for, source, metric, model,
+                                  forecast_value, forecast_lower, forecast_upper)
             SELECT
                 NOW() + ((h + 1) || ' hours')::interval,
                 'open_meteo',
@@ -104,7 +104,7 @@ async def seeded_weather_forecast(settings: Settings, db_pool: None) -> AsyncIte
     yield
     conn = psycopg.connect(settings.db_dsn, autocommit=True)
     try:
-        conn.execute("TRUNCATE TABLE mcp_forecasts")
+        conn.execute("TRUNCATE TABLE forecast")
     finally:
         conn.close()
 
@@ -129,7 +129,7 @@ async def test_get_weather_forecast_respects_horizon(seeded_weather_forecast: No
 async def test_get_weather_forecast_empty_sets_note(settings: Settings, db_pool: None) -> None:
     conn = psycopg.connect(settings.db_dsn, autocommit=True)
     try:
-        conn.execute("TRUNCATE TABLE mcp_forecasts")
+        conn.execute("TRUNCATE TABLE forecast")
     finally:
         conn.close()
     result = await forecasts.get_weather_forecast(hours=48)
@@ -148,11 +148,11 @@ async def seeded_seasonal_forecast(settings: Settings, db_pool: None) -> AsyncIt
     triple, which get_forecast reads by metric."""
     conn = psycopg.connect(settings.db_dsn, autocommit=True)
     try:
-        conn.execute("TRUNCATE TABLE mcp_forecasts")
+        conn.execute("TRUNCATE TABLE forecast")
         conn.execute(
             """
-            INSERT INTO mcp_forecasts (forecast_for, source, metric, model,
-                                        forecast_value, forecast_lower, forecast_upper)
+            INSERT INTO forecast (forecast_for, source, metric, model,
+                                  forecast_value, forecast_lower, forecast_upper)
             SELECT
                 NOW() + ((i + 1) || ' hours')::interval,
                 'solaredge_powerflow_1h',
@@ -169,7 +169,7 @@ async def seeded_seasonal_forecast(settings: Settings, db_pool: None) -> AsyncIt
     yield
     conn = psycopg.connect(settings.db_dsn, autocommit=True)
     try:
-        conn.execute("TRUNCATE TABLE mcp_forecasts")
+        conn.execute("TRUNCATE TABLE forecast")
     finally:
         conn.close()
 

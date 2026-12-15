@@ -51,13 +51,13 @@ async def get_forecast(
         """
         SELECT forecast_for, created_at, source, metric, model,
                forecast_value, forecast_lower, forecast_upper
-        FROM mcp_forecasts
+        FROM forecast
         WHERE {where}
         ORDER BY forecast_for, model
         """
     ).format(where=sql.SQL(" AND ").join(where))
     result = await db.read(
-        "get_forecast", "mcp_forecasts", stmt, params, overflow="error", hint=_HORIZON_HINT
+        "get_forecast", "forecast", stmt, params, overflow="error", hint=_HORIZON_HINT
     )
 
     return {
@@ -94,14 +94,14 @@ async def get_weather_forecast(*, hours: int = 48) -> dict[str, Any]:
     hours = max(1, min(hours, _MAX_HORIZON_HOURS))
     stmt = """
         SELECT forecast_for, metric, forecast_value
-        FROM mcp_forecasts
+        FROM forecast
         WHERE model = %s
           AND forecast_for BETWEEN now() AND now() + make_interval(hours => %s)
         ORDER BY forecast_for
     """
     result = await db.read(
         "get_weather_forecast",
-        "mcp_forecasts",
+        "forecast",
         stmt,
         (WEATHER_MODEL, hours),
         overflow="error",
