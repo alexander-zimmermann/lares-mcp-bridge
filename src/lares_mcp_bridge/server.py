@@ -662,7 +662,8 @@ async def get_current_state(
     age. Cyclic domains (heating/dhw/solar) add ``stale: true`` once the sensor
     goes quiet; event-driven domains (knx/wallbox) report the age only — an old
     value is still current. If the subject was never seen → ``status: "unknown"``
-    with ``last_known_in_tsdb`` from TimescaleDB.
+    with ``last_known_in_tsdb`` from TimescaleDB; a ``knx`` address without a
+    telegram is ``unknown`` without it.
 
     A group address hidden by policy answers ``status: "hidden"`` with the
     policy's ``reason`` instead: that answer is final, do not retry with other
@@ -710,9 +711,10 @@ async def get_current_knx(
     """Current value of KNX group addresses matching a filter, read live from NATS.
 
     Use this — not ``query_knx_events`` — for "is the living-room light on right
-    now?" / "which lights are on?". It reads the last retained value per group
-    address from JetStream, so it also covers GAs that publish only on change
-    (lights, switches) and would be missing from a recent event-log window.
+    now?" / "which lights are on?". It reads the last telegram per group
+    address, which NATS keeps without an age limit, so it also covers GAs that
+    publish only on change (lights, switches) and would be missing from a
+    recent event-log window. ``age_seconds`` says how old that telegram is.
 
     Filters (optional, AND-combined) resolve GAs via the catalog: ``room``
     (exact), ``function`` (exact, e.g. ``"Beleuchtung"``), ``name`` (substring).
@@ -728,12 +730,11 @@ async def get_current_knx(
     address, so its name is one to pass to ``write_knx``. Whether a write is
     allowed, ``write_knx`` answers; the flag does not.
 
-    A row with ``value: null`` is a writable address with no retained
-    telegram, e.g. a room setpoint nobody changed lately. The stream keeps a
-    limited history, so ``null`` does not say the address was never written,
-    and it is no state and no previous value: the state is the ``-Status``
-    row of the same device, where it has one. Any other GA without a retained
-    telegram is left out.
+    A row with ``value: null`` is a writable address NATS holds no telegram
+    of, e.g. a room setpoint nobody ever changed. ``null`` does not say the
+    address was never written, and it is no state and no previous value: the
+    state is the ``-Status`` row of the same device, where it has one. Any
+    other GA without a telegram is left out.
 
     For "is a light on in this room / on this floor / in the house?" read the
     collective statuses first: ``name="Beleuchtung-Status"`` with

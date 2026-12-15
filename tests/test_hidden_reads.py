@@ -51,17 +51,21 @@ def _hidden_hour() -> tuple[str, str]:
 
 
 def _retained(monkeypatch: pytest.MonkeyPatch, values: dict[str, Any]) -> list[str]:
-    """JetStream retaining ``values`` by subject; returns the subjects it was asked for."""
+    """NATS holding ``values`` by the subject of their telegram.
+
+    Returns those subjects for every address it was asked for.
+    """
     asked: list[str] = []
 
-    async def last_msg(stream: str, subject: str) -> StateMsg | None:
+    async def kv_get(bucket: str, key: str) -> bytes | None:
+        subject = f"knx.{key}"
         asked.append(subject)
         if subject not in values:
             return None
-        payload = json.dumps({"value": values[subject]}).encode()
-        return StateMsg(subject=subject, data=payload, ts=datetime.now(UTC))
+        ts = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        return json.dumps({"value": values[subject], "ts": ts}).encode()
 
-    monkeypatch.setattr(nats_module, "last_msg", last_msg)
+    monkeypatch.setattr(nats_module, "kv_get", kv_get)
     return asked
 
 
@@ -104,7 +108,7 @@ async def test_get_current_state_on_a_named_hidden_address(
 ) -> None:
     asked = _retained(monkeypatch, {"knx.14.0.1": True, "knx.9.9.9": True})
     assert await live.get_current_state("knx", ga, stale_after_seconds=600) == answer
-    assert asked == []  # JetStream is not asked for a hidden address
+    assert asked == []  # NATS is not asked for a hidden address
 
 
 async def test_get_current_state_reads_a_hidden_address_in_no_spelling(
