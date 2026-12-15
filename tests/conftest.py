@@ -480,11 +480,11 @@ def _seed(conn: psycopg.Connection) -> None:
         """
     )
 
-    # mcp_forecasts — the batch jobs' write target. Schema mirrors the
+    # forecast — what the forecast pipeline writes. Schema mirrors the
     # production bootstrap.sql.
     conn.execute(
         """
-        CREATE TABLE mcp_forecasts (
+        CREATE TABLE forecast (
             forecast_for   TIMESTAMPTZ      NOT NULL,
             created_at     TIMESTAMPTZ      NOT NULL DEFAULT now(),
             source         TEXT             NOT NULL,
@@ -497,7 +497,7 @@ def _seed(conn: psycopg.Connection) -> None:
         )
         """
     )
-    conn.execute("SELECT create_hypertable('mcp_forecasts', by_range('forecast_for'))")
+    conn.execute("SELECT create_hypertable('forecast', by_range('forecast_for'))")
 
     # Episode tables — the detection chain's episode layer, mirroring the
     # production bootstrap.sql. `episode_verdicts` keys on episode_id, so a
