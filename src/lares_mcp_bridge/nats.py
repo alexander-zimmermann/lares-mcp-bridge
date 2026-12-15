@@ -2,7 +2,8 @@
 
 The MCP tools read the last retained message per subject straight from
 JetStream (`get_last_msg`, no consumer/ack required) — no projector, no Redis.
-The KNX write tool sends its write command as a core request, and listens on
+A key-value bucket is read the same way, one direct get per key. The KNX
+write tool sends its write command as a core request, and listens on
 a subject while it waits for the telegram that confirms it. This module owns a
 single shared connection (opened in the app lifespan, like the DB pool) and
 normalises every NATS message into a small `StateMsg` so the tool layer never
@@ -23,7 +24,8 @@ import nats
 import nats.errors
 from nats.aio.client import Client as NATSClient
 from nats.js import JetStreamContext
-from nats.js.errors import NotFoundError
+from nats.js.errors import KeyNotFoundError, NotFoundError
+from nats.js.kv import KeyValue
 from opentelemetry import propagate
 
 from .config import Settings
@@ -34,6 +36,8 @@ log = get_logger(__name__)
 # A single shared connection + JetStream context, opened once in the lifespan.
 _nc: NATSClient | None = None
 _js: JetStreamContext | None = None
+# The key-value buckets read so far, opened once per connection
+_buckets: dict[str, KeyValue] = {}
 
 # Trailing fractional seconds beyond microsecond precision — NATS server times
 # carry nanoseconds, which datetime.fromisoformat() cannot parse.
@@ -86,6 +90,7 @@ async def init(settings: Settings) -> None:
         kwargs["nkeys_seed"] = settings.nats_nkey_seed_file
     _nc = await nats.connect(**kwargs)
     _js = _nc.jetstream()
+    _buckets.clear()
     log.info("nats_connected", servers=settings.nats_servers_list)
 
 
@@ -97,6 +102,7 @@ async def close() -> None:
             await _nc.drain()
         _nc = None
         _js = None
+        _buckets.clear()
 
 
 async def healthcheck() -> bool:
@@ -127,6 +133,18 @@ async def last_msg(stream: str, subject: str) -> StateMsg | None:
         data=raw.data or b"",
         ts=_parse_ts(raw.time),
     )
+
+
+async def kv_get(bucket: str, key: str) -> bytes | None:
+    """What the key-value bucket ``bucket`` holds for ``key``, or None if it holds nothing."""
+    kv = _buckets.get(bucket)
+    if kv is None:
+        kv = _buckets[bucket] = await _require_js().key_value(bucket)
+    try:
+        entry = await kv.get(key)
+    except KeyNotFoundError:
+        return None
+    return entry.value or b""
 
 
 async def tail(

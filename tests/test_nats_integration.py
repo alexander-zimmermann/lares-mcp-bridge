@@ -3,8 +3,9 @@
 Unlike test_live_tools.py and test_write_knx.py (which stand in for
 ``lares_mcp_bridge.nats``), these exercise the actual nats-py API usage against
 a throwaway ``nats`` container with JetStream enabled: ``get_last_msg``
-parsing, the core-subscribe tail, and the write command of ``write_knx`` with
-the telegram that confirms it, answered by a second connection in the place of
+parsing, the read of the key-value bucket NATS fills from stream ``KNX``, the
+core-subscribe tail, and the write command of ``write_knx`` with the telegram
+that confirms it, answered by a second connection in the place of
 knx-nats-bridge.
 """
 
@@ -22,6 +23,7 @@ import nats as natslib
 import pytest
 import pytest_asyncio
 from nats.aio.msg import Msg
+from nats.js.api import DiscardPolicy, StreamSource, SubjectTransform
 from opentelemetry import trace
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.wait_strategies import LogMessageWaitStrategy
@@ -68,16 +70,48 @@ def nats_url(nats_server: NatsServer) -> str:
     return nats_server.url
 
 
+# What NACK makes of the `KeyValue` resource lares declares: a bucket NATS fills itself.
+_BUCKET_SOURCE = StreamSource(
+    name="KNX",
+    subject_transforms=[
+        SubjectTransform(
+            src="knx.*.*.*",
+            dest="$KV.knx.{{wildcard(1)}}.{{wildcard(2)}}.{{wildcard(3)}}",
+        )
+    ],
+)
+
+
 @pytest_asyncio.fixture
 async def seeded_nats(nats_url: str) -> AsyncIterator[str]:
-    """Create the KNX stream + seed one message, then open our module connection."""
+    """Create the KNX stream and its bucket, seed two telegrams, then open our module connection."""
     seed = await natslib.connect(servers=[nats_url])
     js = seed.jetstream()
     # Three tokens, as lares declares the stream: a write command stays out of it.
     await js.add_stream(name="KNX", subjects=["knx.*.*.*"])
-    await js.publish("knx.1.2.3", json.dumps({"ga": "1/2/3", "value": 21.5}).encode())
+    await js.publish(
+        "knx.1.2.3",
+        json.dumps({"ga": "1/2/3", "value": 21.5, "ts": "2026-12-01T06:30:00.000000Z"}).encode(),
+    )
     # The kitchen dimmer's status, which is the previous value of a write to the dimmer.
-    await js.publish("knx.1.3.3", json.dumps({"ga": "1/3/3", "value": 40}).encode())
+    await js.publish(
+        "knx.1.3.3",
+        json.dumps({"ga": "1/3/3", "value": 40, "ts": "2026-12-07T09:30:00.000000Z"}).encode(),
+    )
+    # Created after the telegrams: the bucket starts with what the stream holds.
+    await js.add_stream(
+        name="KV_knx",
+        max_msgs_per_subject=1,
+        discard=DiscardPolicy.NEW,
+        allow_rollup_hdrs=True,
+        deny_delete=True,
+        allow_direct=True,
+        sources=[_BUCKET_SOURCE],
+    )
+    deadline = asyncio.get_running_loop().time() + 5
+    while (await js.stream_info("KV_knx")).state.messages < 2:
+        assert asyncio.get_running_loop().time() < deadline, "the bucket was not filled"
+        await asyncio.sleep(0.05)
     await seed.flush()
     await seed.close()
 
@@ -107,6 +141,27 @@ async def test_last_msg_round_trip(seeded_nats: str) -> None:
 
 async def test_last_msg_missing_subject_returns_none(seeded_nats: str) -> None:
     assert await nats_module.last_msg("KNX", "knx.9.9.9") is None
+
+
+async def test_kv_get_returns_the_last_telegram_of_an_address(seeded_nats: str) -> None:
+    data = await nats_module.kv_get("knx", "1.2.3")
+    assert data is not None
+    assert json.loads(data) == {"ga": "1/2/3", "value": 21.5, "ts": "2026-12-01T06:30:00.000000Z"}
+
+
+async def test_kv_get_on_an_address_without_a_telegram_is_none(seeded_nats: str) -> None:
+    assert await nats_module.kv_get("knx", "9.9.9") is None
+
+
+async def test_the_bucket_keeps_a_telegram_the_stream_no_longer_holds(seeded_nats: str) -> None:
+    # The stream drops a telegram at its age limit; emptying it stands in for that.
+    admin = await natslib.connect(servers=[seeded_nats])
+    await admin.jetstream().purge_stream("KNX")
+    await admin.close()
+    assert await nats_module.last_msg("KNX", "knx.1.2.3") is None
+    data = await nats_module.kv_get("knx", "1.2.3")
+    assert data is not None
+    assert json.loads(data)["value"] == 21.5
 
 
 async def test_tail_collects_live_messages(seeded_nats: str) -> None:
@@ -196,8 +251,11 @@ async def test_a_write_command_arrives_with_its_trace_and_is_confirmed_by_the_te
             out = await knx_write.write_knx(DIMMER, 30, mode="execute")
 
     assert out["outcome"] == "confirmed"
-    assert out["previous_value"]["value"] == 40
-    assert out["previous_value"]["ga"] == "1/3/3"
+    assert out["previous_value"] == {
+        "value": 40,
+        "ga": "1/3/3",
+        "as_of": "2026-12-07T09:30:00+00:00",
+    }
     (command,) = bridge.commands
     assert command.subject == "knx.command.1.3.2"
     assert json.loads(command.data) == {"value": 30, "dpt": "5.001"}

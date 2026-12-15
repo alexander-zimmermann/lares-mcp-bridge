@@ -1,8 +1,9 @@
 """``write_knx`` as the agent gateway calls it: through the MCP layer, with the caller it names.
 
 The catalog is the seeded TimescaleDB container's. NATS is stood in by a
-knx-nats-bridge on the module's three calls: it holds the last telegram per
-subject, answers a write command, and may put a telegram on the bus after it.
+knx-nats-bridge on the module's three calls: the bucket holds its last
+telegram per address, it answers a write command, and it may put a telegram
+on the bus after it.
 """
 
 from __future__ import annotations
@@ -30,6 +31,8 @@ _TRACER = trace.get_tracer(__name__)
 # The kitchen light of the seeded catalog: a dimmer command and the status it reports on.
 DIMMER = "Lighting.GF.Kitchen.Dim-Absolute"
 AS_OF = datetime(2026, 12, 7, 9, 30, tzinfo=UTC)
+# The same moment as knx-nats-bridge writes it into a telegram
+AS_OF_ON_THE_BUS = "2026-12-07T09:30:00.000000Z"
 
 
 class KnxNatsBridge:
@@ -55,7 +58,7 @@ class KnxNatsBridge:
         self.commands: list[dict[str, Any]] = []
         self.subscribed: list[str] = []
         self.waits: list[float] = []
-        monkeypatch.setattr(nats_module, "last_msg", self._last_msg)
+        monkeypatch.setattr(nats_module, "kv_get", self._kv_get)
         monkeypatch.setattr(nats_module, "request", self._request)
         monkeypatch.setattr(nats_module, "listen", self._listen)
 
@@ -63,11 +66,13 @@ class KnxNatsBridge:
     def still_subscribed(self) -> list[str]:
         return list(self._open)
 
-    async def _last_msg(self, stream: str, subject: str) -> StateMsg | None:
-        assert stream == "KNX"
+    async def _kv_get(self, bucket: str, key: str) -> bytes | None:
+        # The bucket NATS fills from the telegrams: one key per address, the time in `ts`.
+        assert bucket == "knx"
+        subject = f"knx.{key}"
         if subject not in self._last:
             return None
-        return StateMsg(subject=subject, data=json.dumps(self._last[subject]).encode(), ts=AS_OF)
+        return json.dumps(self._last[subject] | {"ts": AS_OF_ON_THE_BUS}).encode()
 
     async def _request(self, subject: str, data: bytes, *, timeout: float) -> bytes:
         assert self._answer is not None, "no write command is expected"

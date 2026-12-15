@@ -3,7 +3,10 @@
 ``get_current_state`` returns the last retained message per subject (microsecond
 fresh, no projector/cache); ``subscribe_nats`` tails a subject for a short
 window. Both translate the homelab's NATS subject layout into LLM-friendly
-fields and fall back to the last TSDB row only when JetStream never saw a subject.
+fields. A stream domain falls back to the last TSDB row only when JetStream
+never saw a subject. A KNX address is read from the bucket that keeps its last
+telegram (:mod:`.telegrams`): its value does not age out with the stream, and
+it has no fallback.
 
 Freshness is domain-aware: cyclic sensors (heating/dhw/solar publish every few
 seconds) carry a ``stale`` flag once they go quiet past the stale threshold;
@@ -12,7 +15,7 @@ change) are never "stale" — the last value is still the truth, so they report
 the raw ``freshness_seconds`` age and let the caller judge.
 
 KNX is read through the hidden list (:mod:`..visibility`): a named hidden
-address answers ``hidden`` before JetStream is asked, the catalog rows a
+address answers ``hidden`` before NATS is asked, the catalog rows a
 filter resolves to are the visible ones, and a subscription under ``knx.``
 keeps a message only when its subject names a visible address.
 """
@@ -33,6 +36,7 @@ from .. import metrics as metrics_module
 from .. import nats as nats_module
 from ..logging_setup import get_logger
 from .roles import Role, classify, device_of
+from .telegrams import Telegram, last_telegram
 
 log = get_logger(__name__)
 
@@ -62,7 +66,7 @@ _SUBSCRIBE_MAX_MESSAGES = 200
 #    (a V/A/W-per-phase array; indices 6..8 are the three phase powers).
 _WALLBOX_STATE_SUBJECT = "warp.evse.state"
 _WALLBOX_POWER_SUBJECT = "warp.meters.0.values"
-# get_current_knx resolves one JetStream read per matching GA; the semaphore
+# get_current_knx resolves one bucket read per matching GA; the semaphore
 # keeps a broad filter (up to query_row_limit GAs) from opening thousands of
 # concurrent requests against the NATS server at once.
 _LAST_VALUE_CONCURRENCY = 20
@@ -103,7 +107,8 @@ async def get_current_state(
     domains (knx/wallbox) omit ``stale`` — an old value is still current.
 
     When the subject was never seen on NATS → ``status: "unknown"`` with
-    ``last_known_in_tsdb`` (the most recent matching TimescaleDB row).
+    ``last_known_in_tsdb`` (the most recent matching TimescaleDB row). A
+    ``knx`` address NATS holds no telegram of is ``unknown`` without it.
     """
     key = domain.strip().lower()
     if key not in _STREAMS:
@@ -124,12 +129,14 @@ async def get_current_state(
 
     if newest is None:
         m.nats_fetches.labels(domain=key, result="miss").inc()
-        return {
+        unknown: dict[str, Any] = {
             "status": "unknown",
             "domain": key,
             "reason": "no message retained on NATS",
-            "last_known_in_tsdb": await _tsdb_fallback(key, identifier),
         }
+        if key != "knx":
+            unknown["last_known_in_tsdb"] = await _tsdb_fallback(key, identifier)
+        return unknown
 
     freshness = _age_seconds(newest)
     m.nats_state_age.labels(domain=key).observe(freshness)
@@ -155,17 +162,16 @@ async def _knx(identifier: str | None) -> tuple[dict[str, Any], datetime | None]
     if not identifier:
         raise ValueError("knx_requires_identifier: pass a group address like '1/2/3'")
     ga = _normalize_ga(identifier)
-    msg = await nats_module.last_msg("KNX", "knx." + ga.replace("/", "."))
-    if msg is None:
+    telegram = await last_telegram(ga)
+    if telegram is None:
         return {}, None
-    p = _payload(msg)
     state = {
-        "ga": p.get("ga", ga),
-        "name": p.get("name"),
-        "dpt": p.get("dpt"),
-        "value": p.get("value"),
+        "ga": ga,
+        "name": telegram.payload.get("name"),
+        "dpt": telegram.payload.get("dpt"),
+        "value": telegram.value,
     }
-    return state, msg.ts
+    return state, telegram.at
 
 
 async def _heating(_identifier: str | None) -> tuple[dict[str, Any], datetime | None]:
@@ -264,7 +270,7 @@ _DISPATCH: dict[str, Callable[[str | None], Awaitable[tuple[dict[str, Any], date
 
 
 # =====================================================================
-# TSDB fallback (last-known when JetStream never saw the subject)
+# TSDB fallback of the stream domains (last-known when JetStream never saw the subject)
 # =====================================================================
 
 
@@ -300,15 +306,6 @@ async def _tsdb_fallback(domain: str, identifier: str | None) -> dict[str, Any] 
             "SELECT * FROM warp_meter ORDER BY time DESC LIMIT 1",
             (),
             "warp_meter",
-        )
-    elif domain == "knx" and identifier:
-        stmt, params, table = (
-            sql.SQL(
-                "SELECT time, ga, dpt, value FROM knx WHERE ga = %s AND {visible}"
-                " ORDER BY time DESC LIMIT 1"
-            ).format(visible=db.visible("ga")),
-            (_normalize_ga(identifier), visibility.visible_addresses()),
-            "knx",
         )
     else:
         return None
@@ -421,20 +418,20 @@ async def get_current_knx(
 
     Answers "is the living-room light on right now?" / "which lights are on?" —
     use this instead of ``query_knx_events`` for *current* state. It reads the
-    last retained value per group address from JetStream, so it works even for
-    GAs that only publish on change (lights, switches) and would be missing from
-    a recent event-log window.
+    last telegram per group address from the bucket NATS keeps without an age
+    limit, so it works even for GAs that only publish on change (lights,
+    switches) and would be missing from a recent event-log window.
 
     Filters (all optional, AND-combined) resolve the relevant GAs via the
     catalog: ``room`` (exact), ``function`` (exact, e.g. ``"Beleuchtung"``),
     ``name`` (substring, ``ILIKE``). Every state carries the catalog's
     ``writable`` flag: a device acts on a write to the address. Whether a
     write is allowed is ``write_knx``'s answer, not this flag's. A GA with no
-    retained NATS message is omitted, unless it is writable and no
+    telegram in the bucket is omitted, unless it is writable and no
     ``-Status``: that one is returned with ``value`` and ``age_seconds``
-    ``None``, so its name can be written to. The stream keeps a limited
-    history: ``None`` says that no telegram is retained, not that none was
-    ever sent, and it is no state and no previous value.
+    ``None``, so its name can be written to. ``None`` says that NATS holds
+    no telegram of the address, not that none was ever sent, and it is no
+    state and no previous value.
 
     Every state carries its ``role``: ``status`` for a ``-Status`` datapoint,
     ``command`` for the datapoint it reports on (``Ein/Aus`` next to
@@ -517,11 +514,11 @@ async def get_current_knx(
         "filter": filter_used,
         "states": returned,
         "note": (
-            "current value per GA from NATS (last retained message); a command's value is the "
+            "current value per GA from NATS (its last telegram); a command's value is the "
             "last order sent, the device's state is its -Status sibling; writable: a device acts "
             "on a write to the address, write_knx says whether a write is allowed; value null: no "
             "telegram is retained for a writable address, which is not 'never sent', and null is "
-            "no state and no previous value; any other GA without a message is omitted"
+            "no state and no previous value; any other GA without a telegram is omitted"
         ),
     }
 
@@ -545,24 +542,18 @@ async def _ga_roles(names: list[str]) -> dict[str, Role]:
 
 
 async def _knx_last_values(gas: list[str]) -> dict[str, tuple[Any, datetime]]:
-    """Map each ga (`m/h/s`) → (current value, timestamp) via per-GA get_last_msg.
+    """Map each ga (`m/h/s`) → (current value, telegram time) via one bucket read per GA.
 
-    One direct JetStream read per GA (no consumer, no ack), run concurrently
-    but bounded by ``_LAST_VALUE_CONCURRENCY`` — works with the MCP server's
-    subscribe-only nkey ($JS.API + _INBOX, no $JS.ACK).
+    The reads run concurrently, bounded by ``_LAST_VALUE_CONCURRENCY``.
     """
     sem = asyncio.Semaphore(_LAST_VALUE_CONCURRENCY)
 
-    async def _one(ga: str) -> tuple[str, nats_module.StateMsg | None]:
+    async def _one(ga: str) -> tuple[str, Telegram | None]:
         async with sem:
-            return ga, await nats_module.last_msg("KNX", "knx." + ga.replace("/", "."))
+            return ga, await last_telegram(ga)
 
     results = await asyncio.gather(*[_one(ga) for ga in gas])
-    out: dict[str, tuple[Any, datetime]] = {}
-    for ga, msg in results:
-        if msg is not None:
-            out[ga] = (_payload(msg).get("value"), msg.ts)
-    return out
+    return {ga: (telegram.value, telegram.at) for ga, telegram in results if telegram is not None}
 
 
 def _is_on(value: Any) -> bool:

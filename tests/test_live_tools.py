@@ -2,8 +2,9 @@
 
 The JetStream layer (``lares_mcp_bridge.nats``) is monkeypatched — these are unit
 tests of the domain→subject mapping, field extraction, freshness logic and the
-subscribe allowlist. The unknown path hits the real seeded TimescaleDB via the
-``db_pool`` fixture to exercise the ``last_known_in_tsdb`` fallback.
+subscribe allowlist. The unknown path of a stream domain hits the real seeded
+TimescaleDB via the ``db_pool`` fixture to exercise the ``last_known_in_tsdb``
+fallback.
 """
 
 from __future__ import annotations
@@ -39,6 +40,30 @@ def _patch_last_msg(
         return mapping.get(subject)
 
     monkeypatch.setattr(nats_module, "last_msg", _fake)
+    return seen
+
+
+def _bus_time(at: datetime) -> str:
+    """A time as knx-nats-bridge writes it into a telegram's ``ts``."""
+    return at.isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _patch_bucket(
+    monkeypatch: pytest.MonkeyPatch, telegrams: dict[str, dict[str, Any]]
+) -> list[tuple[str, str]]:
+    """Patch nats.kv_get with ``telegrams`` by key; return the (bucket, key) reads.
+
+    A telegram without ``ts`` was on the bus just now.
+    """
+    seen: list[tuple[str, str]] = []
+
+    async def _fake(bucket: str, key: str) -> bytes | None:
+        seen.append((bucket, key))
+        if key not in telegrams:
+            return None
+        return json.dumps({"ts": _bus_time(datetime.now(UTC))} | telegrams[key]).encode()
+
+    monkeypatch.setattr(nats_module, "kv_get", _fake)
     return seen
 
 
@@ -102,20 +127,18 @@ async def test_dhw_merges_two_subjects(monkeypatch: pytest.MonkeyPatch) -> None:
     assert out["state"]["dhw_active"] == 1  # from boiler_data
 
 
-async def test_knx_ok_builds_dotted_subject(db_pool: None, monkeypatch: pytest.MonkeyPatch) -> None:
-    seen = _patch_last_msg(
+async def test_knx_ok_reads_the_address_from_the_bucket(
+    db_pool: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _patch_bucket(
         monkeypatch,
-        {
-            "knx.1.2.3": _msg(
-                "knx.1.2.3", {"ga": "1/2/3", "name": "LR Temp", "dpt": "9.001", "value": 21.5}
-            )
-        },
+        {"1.2.3": {"ga": "1/2/3", "name": "LR Temp", "dpt": "9.001", "value": 21.5}},
     )
     out = await live.get_current_state("knx", "1/2/3", stale_after_seconds=_STALE_AFTER)
     assert out["status"] == "ok"
     assert out["state"]["value"] == 21.5
     assert out["state"]["name"] == "LR Temp"
-    assert seen == ["knx.1.2.3"]
+    assert seen == [("knx", "1.2.3")]
     assert "stale" not in out  # knx is event-driven — no stale flag
 
 
@@ -186,16 +209,17 @@ async def test_cyclic_domain_flags_stale_but_keeps_value(monkeypatch: pytest.Mon
 async def test_event_driven_old_value_is_not_stale(
     db_pool: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    old = datetime.now(UTC) - timedelta(days=2)
-    _patch_last_msg(
-        monkeypatch,
-        {"knx.1.2.2": _msg("knx.1.2.2", {"ga": "1/2/2", "value": False}, ts=old)},
-    )
+    # Older than stream `KNX` keeps a telegram: the bucket still holds it.
+    sent = datetime(2026, 11, 1, 6, 30, tzinfo=UTC)
+    _patch_bucket(monkeypatch, {"1.2.2": {"ga": "1/2/2", "value": False, "ts": _bus_time(sent)}})
     out = await live.get_current_state("knx", "1/2/2", stale_after_seconds=_STALE_AFTER)
     assert out["status"] == "ok"
-    assert "stale" not in out  # a light switched off 2 days ago is still off
+    assert "stale" not in out  # a light switched off weeks ago is still off
     assert out["state"]["value"] is False
-    assert out["freshness_seconds"] > 100000
+    assert out["as_of"] == "2026-11-01T06:30:00+00:00"
+    assert out["freshness_seconds"] == pytest.approx(
+        (datetime.now(UTC) - sent).total_seconds(), abs=5
+    )
 
 
 # =====================================================================
@@ -211,14 +235,17 @@ async def test_unknown_falls_back_to_tsdb(db_pool: None, monkeypatch: pytest.Mon
     assert "time" in out["last_known_in_tsdb"]
 
 
-async def test_knx_unknown_fallback_uses_identifier(
+async def test_a_knx_address_without_a_telegram_is_unknown_and_not_read_from_timescaledb(
     db_pool: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _patch_last_msg(monkeypatch, {"knx.1.2.3": None})
+    # The seeded `knx` table has rows for 1/2/3: the current state of an address is NATS's alone.
+    _patch_bucket(monkeypatch, {})
     out = await live.get_current_state("knx", "1/2/3", stale_after_seconds=_STALE_AFTER)
-    assert out["status"] == "unknown"
-    assert out["last_known_in_tsdb"] is not None
-    assert out["last_known_in_tsdb"]["ga"] == "1/2/3"
+    assert out == {
+        "status": "unknown",
+        "domain": "knx",
+        "reason": "no message retained on NATS",
+    }
 
 
 # =====================================================================
@@ -282,11 +309,11 @@ async def test_subscribe_accepts_sub_wildcard_and_collects(monkeypatch: pytest.M
 
 async def test_get_current_knx_only_active(db_pool: None, monkeypatch: pytest.MonkeyPatch) -> None:
     # Seeded catalog: 1/2/2 = Lighting Bedroom, 1/2/100 = Lighting LivingRoom.
-    _patch_last_msg(
+    _patch_bucket(
         monkeypatch,
         {
-            "knx.1.2.2": _msg("knx.1.2.2", {"value": True}),  # bedroom ceiling ON
-            "knx.1.2.100": _msg("knx.1.2.100", {"value": False}),  # living-room ceiling OFF
+            "1.2.2": {"value": True},  # bedroom ceiling ON
+            "1.2.100": {"value": False},  # living-room ceiling OFF
         },
     )
     out = await live.get_current_knx(function="Lighting", only_active=True)
@@ -297,17 +324,39 @@ async def test_get_current_knx_only_active(db_pool: None, monkeypatch: pytest.Mo
     assert out["states"][0]["age_seconds"] < 5
 
 
+async def test_get_current_knx_takes_the_age_from_the_telegrams_own_time(
+    db_pool: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # NATS stamps a copied telegram with the time of the copy; `ts` is when it was on the bus.
+    sent = datetime.now(UTC) - timedelta(days=30)
+    seen = _patch_bucket(monkeypatch, {"1.2.2": {"value": True, "ts": _bus_time(sent)}})
+    out = await live.get_current_knx(room="Bedroom", function="Lighting")
+    assert [(s["ga"], s["value"]) for s in out["states"]] == [("1/2/2", True)]
+    assert out["states"][0]["age_seconds"] == pytest.approx(2_592_000, abs=5)
+    assert seen == [("knx", "1.2.2")]
+
+
+async def test_a_bucket_value_that_is_no_telegram_is_the_bridges_failure_not_a_refusal(
+    db_pool: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A ValueError would reach the caller as a refusal of its arguments.
+    _patch_bucket(monkeypatch, {"1.2.2": {"value": True, "ts": "yesterday"}})
+    with pytest.raises(RuntimeError, match="1/2/2") as failure:
+        await live.get_current_knx(room="Bedroom", function="Lighting")
+    assert not isinstance(failure.value, ValueError)
+
+
 async def test_get_current_knx_only_active_looks_past_the_limit(
     db_pool: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The one light that is on sorts behind more lights than the limit holds.
-    _patch_last_msg(
+    _patch_bucket(
         monkeypatch,
         {
-            "knx.1.2.100": _msg("knx.1.2.100", {"value": False}),
-            "knx.1.2.2": _msg("knx.1.2.2", {"value": False}),
-            "knx.1.4.0": _msg("knx.1.4.0", {"value": False}),
-            "knx.1.4.2": _msg("knx.1.4.2", {"value": True}),
+            "1.2.100": {"value": False},
+            "1.2.2": {"value": False},
+            "1.4.0": {"value": False},
+            "1.4.2": {"value": True},
         },
     )
     out = await live.get_current_knx(function="Lighting", only_active=True, limit=2)
@@ -318,12 +367,12 @@ async def test_get_current_knx_only_active_looks_past_the_limit(
 async def test_get_current_knx_says_when_states_were_cut(
     db_pool: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _patch_last_msg(
+    _patch_bucket(
         monkeypatch,
         {
-            "knx.1.2.100": _msg("knx.1.2.100", {"value": True}),
-            "knx.1.2.2": _msg("knx.1.2.2", {"value": True}),
-            "knx.1.4.2": _msg("knx.1.4.2", {"value": True}),
+            "1.2.100": {"value": True},
+            "1.2.2": {"value": True},
+            "1.4.2": {"value": True},
         },
     )
     out = await live.get_current_knx(function="Lighting", only_active=True, limit=2)
@@ -340,11 +389,11 @@ async def test_get_current_knx_rejects_a_non_positive_limit(db_pool: None) -> No
 async def test_get_current_knx_lists_all_matching(
     db_pool: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _patch_last_msg(
+    _patch_bucket(
         monkeypatch,
         {
-            "knx.1.2.2": _msg("knx.1.2.2", {"value": True}),
-            "knx.1.2.100": _msg("knx.1.2.100", {"value": False}),
+            "1.2.2": {"value": True},
+            "1.2.100": {"value": False},
         },
     )
     out = await live.get_current_knx(function="Lighting")
@@ -352,19 +401,19 @@ async def test_get_current_knx_lists_all_matching(
     assert {s["ga"] for s in out["states"]} == {"1/2/2", "1/2/100"}
 
 
-async def test_get_current_knx_omits_gas_without_nats(
+async def test_get_current_knx_omits_gas_without_a_telegram(
     db_pool: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _patch_last_msg(monkeypatch, {"knx.1.2.2": _msg("knx.1.2.2", {"value": True})})
+    _patch_bucket(monkeypatch, {"1.2.2": {"value": True}})
     out = await live.get_current_knx(function="Lighting")
-    assert out["count"] == 1  # 1/2/100 has no retained NATS message → omitted
+    assert out["count"] == 1  # 1/2/100 has no telegram in the bucket → omitted
     assert out["states"][0]["ga"] == "1/2/2"
 
 
 async def test_get_current_knx_no_catalog_match(
     db_pool: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _patch_last_msg(monkeypatch, {})
+    _patch_bucket(monkeypatch, {})
     out = await live.get_current_knx(room="Nonexistent")
     assert out["count"] == 0
     assert out["states"] == []
@@ -372,15 +421,15 @@ async def test_get_current_knx_no_catalog_match(
 
 # Kitchen track (1/3/x): Switch + Switch-Status, Dim-Absolute + Dim-Status.
 _KITCHEN_ALL_OFF: dict[str, dict[str, Any]] = {
-    "knx.1.3.0": {"value": True},  # last order: on, days ago
-    "knx.1.3.1": {"value": False},  # the device says: off
-    "knx.1.3.2": {"value": 100},  # last order: 100 %
-    "knx.1.3.3": {"value": 0},  # the device says: 0 %
+    "1.3.0": {"value": True},  # last order: on, days ago
+    "1.3.1": {"value": False},  # the device says: off
+    "1.3.2": {"value": 100},  # last order: 100 %
+    "1.3.3": {"value": 0},  # the device says: 0 %
 }
 
 
 def _patch_kitchen(monkeypatch: pytest.MonkeyPatch, values: dict[str, dict[str, Any]]) -> None:
-    _patch_last_msg(monkeypatch, {subject: _msg(subject, v) for subject, v in values.items()})
+    _patch_bucket(monkeypatch, values)
 
 
 async def test_get_current_knx_roles_from_status_siblings(
@@ -399,7 +448,7 @@ async def test_get_current_knx_roles_from_status_siblings(
 async def test_get_current_knx_reading_without_status_sibling(
     db_pool: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _patch_last_msg(monkeypatch, {"knx.1.2.0": _msg("knx.1.2.0", {"value": 21.5})})
+    _patch_bucket(monkeypatch, {"1.2.0": {"value": 21.5}})
     out = await live.get_current_knx(room="Bedroom", function="Sensors")
     assert out["states"][0]["role"] == "reading"
 
@@ -416,7 +465,7 @@ async def test_get_current_knx_only_active_reports_status_on(
     db_pool: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _patch_kitchen(
-        monkeypatch, {**_KITCHEN_ALL_OFF, "knx.1.3.1": {"value": True}, "knx.1.3.3": {"value": 60}}
+        monkeypatch, {**_KITCHEN_ALL_OFF, "1.3.1": {"value": True}, "1.3.3": {"value": 60}}
     )
     out = await live.get_current_knx(room="Kitchen", only_active=True)
     assert [(s["ga"], s["role"], s["value"]) for s in out["states"]] == [
@@ -438,7 +487,7 @@ async def test_get_current_knx_command_role_survives_a_narrow_filter(
 
 # Bathroom heating (6/3/x): only the setpoint's status has a retained telegram.
 def _patch_bathroom(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_last_msg(monkeypatch, {"knx.6.3.3": _msg("knx.6.3.3", {"value": 21})})
+    _patch_bucket(monkeypatch, {"6.3.3": {"value": 21}})
 
 
 async def test_get_current_knx_shows_a_writable_address_without_a_telegram(
@@ -476,13 +525,13 @@ async def test_get_current_knx_rows_without_a_telegram_are_the_writable_ones_tha
 async def test_get_current_knx_a_role_does_not_depend_on_a_retained_telegram(
     db_pool: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The stream drops a telegram after its retention; the row must not change its role then.
-    _patch_last_msg(monkeypatch, {"knx.6.3.0": _msg("knx.6.3.0", {"value": False})})
+    # With a telegram in the bucket or without one: the row has the same role.
+    _patch_bucket(monkeypatch, {"6.3.0": {"value": False}})
     retained = await live.get_current_knx(name="Heating.Lock")
-    _patch_last_msg(monkeypatch, {})
-    dropped = await live.get_current_knx(name="Heating.Lock")
+    _patch_bucket(monkeypatch, {})
+    absent = await live.get_current_knx(name="Heating.Lock")
     assert [(s["role"], s["value"]) for s in retained["states"]] == [("reading", False)]
-    assert [(s["role"], s["value"]) for s in dropped["states"]] == [("reading", None)]
+    assert [(s["role"], s["value"]) for s in absent["states"]] == [("reading", None)]
 
 
 async def test_get_current_knx_only_active_shows_no_row_without_a_telegram(
@@ -518,12 +567,12 @@ async def test_get_current_knx_note_says_null_is_not_never_sent_and_no_previous_
 async def test_get_current_knx_every_row_carries_the_catalog_flag(
     db_pool: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _patch_last_msg(
+    _patch_bucket(
         monkeypatch,
         {
-            "knx.6.3.0": _msg("knx.6.3.0", {"value": False}),
-            "knx.6.3.1": _msg("knx.6.3.1", {"value": 40}),
-            "knx.6.3.4": _msg("knx.6.3.4", {"value": True}),
+            "6.3.0": {"value": False},
+            "6.3.1": {"value": 40},
+            "6.3.4": {"value": True},
         },
     )
     out = await live.get_current_knx(room="Bathroom")

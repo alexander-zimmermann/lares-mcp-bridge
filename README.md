@@ -75,7 +75,7 @@ behind high-level questions:
 
 | Tool                                          | What it does                                                                                                  |
 | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `get_current_state(domain, identifier)`       | Last retained message for a domain (`knx`/`heating`/`dhw`/`solar`/`wallbox`) with freshness metadata.         |
+| `get_current_state(domain, identifier)`       | Last retained message for a domain (`knx`/`heating`/`dhw`/`solar`/`wallbox`) with freshness metadata; for `knx` the last telegram of one address, however old. |
 | `get_current_knx(room, function, name, …)`    | Current value per matching KNX group address with its role (status / command / reading) and the catalog's `writable` flag — answers "which lights are on right now?". A writable address without a retained telegram is listed with `value: null`, so `write_knx` finds its name. |
 | `subscribe_nats(subject, duration_seconds)`   | Tails an allowlisted NATS subject for a short bounded window.                                                  |
 
@@ -208,6 +208,23 @@ the tool-call counter.
 **NATS.** Beyond what the live tools use, the bridge's key needs publish on
 `knx.command.*.*.*`. The stream that holds the telegrams must not capture the
 command subject, or JetStream answers the request before knx-nats-bridge does.
+
+### The last telegram per KNX address
+
+`get_current_knx`, `get_current_state` for `knx` and the previous value of
+`write_knx` read the key-value bucket `knx`: one key per group address
+(`1.2.3` for 1/2/3), its value the last telegram as knx-nats-bridge published
+it. The bridge only reads the bucket. NATS fills it itself, as a stream that
+sources `KNX` with the subject transform `knx.*.*.*` →
+`$KV.knx.{{wildcard(1)}}.{{wildcard(2)}}.{{wildcard(3)}}`, history 1 and no
+age limit, so an address keeps its value after the stream dropped the
+telegram. A telegram's time is its own `ts`: NATS stamps a copied message
+with the time of the copy.
+
+The bridge's key needs publish on `$JS.API.STREAM.INFO.KV_knx`, to open the
+bucket, and on `$JS.API.DIRECT.GET.KV_knx.>`, to read a key. The other
+domains of `get_current_state` read the last message of their stream, on
+`$JS.API.STREAM.MSG.GET.<stream>`. Every answer comes back on `_INBOX.>`.
 
 Later phases (tracked separately) add optimization advisors.
 

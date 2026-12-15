@@ -23,6 +23,7 @@ from .. import nats as nats_module
 from ..config import WriteKnxMode
 from ..logging_setup import get_logger
 from .roles import device_of, status_sibling
+from .telegrams import last_telegram
 
 log = get_logger(__name__)
 
@@ -142,10 +143,10 @@ async def _previous_value(
     if status is None:
         return None
     ga = datapoints[status]["ga"]
-    msg = await nats_module.last_msg("KNX", _subject(ga))
-    if msg is None:
+    telegram = await last_telegram(ga)
+    if telegram is None:
         return None
-    return {"value": json.loads(msg.data)["value"], "ga": ga, "as_of": msg.ts.isoformat()}
+    return {"value": telegram.value, "ga": ga, "as_of": telegram.at.isoformat()}
 
 
 def _subject(ga: str) -> str:
