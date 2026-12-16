@@ -305,6 +305,44 @@ async def test_a_daily_yield_candidate_is_judged_on_the_sites_plane(
     assert episode["peak_score"] == pytest.approx(50.0 / 15.0)
 
 
+@pytest.fixture
+def forecast_curve(timescaledb_container: DockerContainer) -> Iterator[None]:
+    """Fourteen days of Forecast.Solar's curve for the plant: ten hours a day
+    at the power that adds up to a healthy day."""
+    conn = connect(timescaledb_container)
+    try:
+        conn.execute("TRUNCATE TABLE forecast")
+        conn.execute(
+            """
+            INSERT INTO forecast (forecast_for, source, metric, model, forecast_value)
+            SELECT %(d0)s + make_interval(days => d, hours => h),
+                   'forecast_solar', 'pv_production', 'forecast_solar',
+                   CASE WHEN h >= 6 AND h < 16 THEN %(watts)s ELSE 0 END
+            FROM generate_series(0, 13) AS d, generate_series(0, 23) AS h
+            """,
+            {"d0": _D0, "watts": 100.0 * _HEALTHY_KWH},
+        )
+        yield
+    finally:
+        conn.execute("TRUNCATE TABLE forecast")
+        conn.close()
+
+
+async def test_a_forecast_candidate_reads_the_stored_forecast(
+    db_pool: None, short_plane: None, forecast_curve: None
+) -> None:
+    candidate = {key: value for key, value in _YIELD.items() if key != "references"}
+    result = await _backtest(candidate=candidate | {"expectation": "forecast_solar"}, weeks=2)
+
+    # The engine library reads the table by name: a rename shows here.
+    assert result["measured"]["expectation"] == "forecast_solar"
+    assert result["measured"]["subjects"]["pv"] == {
+        "judged_days": 13,
+        "mean_shortfall_pct": 50.0,
+        "short_since": (_D0 + 5 * _DAY).isoformat(),
+    }
+
+
 @pytest.mark.parametrize(
     ("candidate", "weeks", "reason"),
     [
