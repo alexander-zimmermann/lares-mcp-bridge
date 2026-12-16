@@ -16,7 +16,7 @@ classifiers = [
     "Topic :: Home Automation",
 ]
 dependencies = [
-    "fastmcp>=4.2.9",
+    "fastmcp>=4.2.10",
     "uvicorn[standard]>=0.57.0",
     "psycopg[binary,pool]>=3.3.10",
     "pydantic>=2.14.4",
@@ -24,10 +24,10 @@ dependencies = [
     "structlog>=26.1.0",
     "httpx>=0.29.0",
     "cachetools>=8.0.5",
-    "prometheus-client>=0.26.0",
+    "prometheus-client>=0.27.0",
     "nats-py[nkeys]>=2.17.0",
     "lares-diagnostics-engine @ git+https://github.com/alexander-zimmermann/lares-diagnostics-engine@v1.66.0",
-    "boto3>=1.45.0",
+    "boto3>=1.45.1",
     "opentelemetry-sdk>=1.46.1",
     "opentelemetry-exporter-otlp-proto-http>=1.46.1",
     "opentelemetry-instrumentation-psycopg>=0.66b3",
@@ -43,7 +43,7 @@ dev = [
     "respx>=0.23.1",
     "ruff>=0.17.7",
     "mypy>=2.4.1",
-    "types-PyYAML>=6.0.12.20261206",
+    "types-PyYAML>=6.0.12.20261215",
     "pre-commit>=4.7.0",
     "boto3-stubs[s3]>=1.44.23",
 ]
