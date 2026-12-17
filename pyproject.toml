@@ -28,8 +28,8 @@ dependencies = [
     "nats-py[nkeys]>=2.17.0",
     "lares-diagnostics-engine @ git+https://github.com/alexander-zimmermann/lares-diagnostics-engine@v1.67.0",
     "boto3>=1.45.2",
-    "opentelemetry-sdk>=1.46.1",
-    "opentelemetry-exporter-otlp-proto-http>=1.46.1",
+    "opentelemetry-sdk>=1.46.2",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.2",
     "opentelemetry-instrumentation-psycopg>=0.66b3",
     "opentelemetry-instrumentation-httpx>=0.66b3",
 ]
@@ -43,7 +43,7 @@ dev = [
     "respx>=0.23.1",
     "ruff>=0.17.7",
     "mypy>=2.5.0",
-    "types-PyYAML>=6.0.12.20261216",
+    "types-PyYAML>=6.0.12.20261217",
     "pre-commit>=4.7.0",
     "boto3-stubs[s3]>=1.45.2",
 ]
