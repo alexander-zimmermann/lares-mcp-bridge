@@ -328,7 +328,6 @@ async def query_unifi_events(
     camera: str | None = None,
     detection_type: str | None = None,
     event_type: str | None = None,
-    min_score: int | None = None,
     event_id: str | None = None,
     limit: int = 20,
 ) -> dict[str, Any]:
@@ -343,8 +342,9 @@ async def query_unifi_events(
                            ``"license_plate_known"``, ``"audio_alarm_siren"``)
     * ``event_type``     — UniFi source type (``"smartDetectZone"`` /
                            ``"smartDetectLine"`` / ``"motion"``)
-    * ``min_score``      — confidence floor 0..100
-    * ``event_id``       — exact UUID; use to fetch details for one alarm
+    * ``event_id``       — exact UUID; use to fetch details for one alarm.
+                           It is Protect's own event id, under which
+                           Protect holds the detection score.
 
     Default ``limit`` 20; effective cap ``min(limit, query_row_limit)``.
     When more rows match, the newest ``limit`` rows are returned with
@@ -357,7 +357,6 @@ async def query_unifi_events(
         camera=camera,
         detection_type=detection_type,
         event_type=event_type,
-        min_score=min_score,
         event_id=event_id,
         limit=limit,
     )

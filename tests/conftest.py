@@ -450,7 +450,6 @@ def _seed(conn: psycopg.Connection) -> None:
             time           TIMESTAMPTZ NOT NULL,
             camera         TEXT        NOT NULL,
             detection_type TEXT        NOT NULL,
-            score          SMALLINT,
             event_type     TEXT,
             value          TEXT,
             event_id       TEXT,
@@ -460,8 +459,7 @@ def _seed(conn: psycopg.Connection) -> None:
     )
     conn.execute("SELECT create_hypertable('unifi_events', by_range('time'))")
 
-    # Seed: mix cameras, detection_types, scores so filters can be exercised
-    # in isolation. 40 rows over the last 40 minutes.
+    # Seed: 40 rows over the last 40 minutes, mixing cameras and detection_types for the filters.
     conn.execute(
         """
         INSERT INTO unifi_events
@@ -469,7 +467,6 @@ def _seed(conn: psycopg.Connection) -> None:
             NOW() - (i || ' minutes')::interval,
             (ARRAY['fassade','eingang','terrasse_wohnzimmer','terrasse_esszimmer'])[1 + (i % 4)],
             (ARRAY['person','motion','vehicle','face_known'])[1 + (i % 4)],
-            ((i * 7) % 101)::smallint,
             (ARRAY['smartDetectZone','smartDetectLine','motion','smartDetectZone'])[1 + (i % 4)],
             CASE WHEN i % 4 = 3 THEN 'Alexander Zimmermann' ELSE NULL END,
             'evt-' || i,
