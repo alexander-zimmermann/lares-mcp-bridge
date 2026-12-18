@@ -359,7 +359,6 @@ async def query_unifi_events(
     camera: str | None = None,
     detection_type: str | None = None,
     event_type: str | None = None,
-    min_score: int | None = None,
     event_id: str | None = None,
     limit: int = 20,
 ) -> dict[str, Any]:
@@ -378,16 +377,13 @@ async def query_unifi_events(
     * ``event_type``     — UniFi-internal source type
                            (``"smartDetectZone"`` / ``"smartDetectLine"`` /
                            ``"motion"``)
-    * ``min_score``      — confidence floor 0..100; UniFi smart-detect score
-                           lives in ``sourceEvent.score``
-    * ``event_id``       — exact UUID; use to look up details for one alarm
+    * ``event_id``       — exact UUID; use to look up details for one alarm.
+                           It is Protect's own event id, under which
+                           Protect holds the detection score.
 
     Default ``limit`` is 20, capped at the server's row limit. When more
     rows match, the newest ``limit`` rows are returned with ``truncated: true``.
     """
-    if min_score is not None and not 0 <= min_score <= 100:
-        raise ValueError(f"invalid_min_score: {min_score}; must be 0..100")
-
     where_parts: list[sql.Composable] = [sql.SQL("time BETWEEN %s AND %s")]
     params: list[Any] = [from_ts, to_ts]
     if camera is not None:
@@ -399,16 +395,13 @@ async def query_unifi_events(
     if event_type is not None:
         where_parts.append(sql.SQL("event_type = %s"))
         params.append(event_type)
-    if min_score is not None:
-        where_parts.append(sql.SQL("score >= %s"))
-        params.append(min_score)
     if event_id is not None:
         where_parts.append(sql.SQL("event_id = %s"))
         params.append(event_id)
 
     stmt = sql.SQL(
         """
-        SELECT time, camera, detection_type, score, event_type, value, event_id
+        SELECT time, camera, detection_type, event_type, value, event_id
         FROM unifi_events
         WHERE {where}
         ORDER BY time DESC
@@ -424,7 +417,6 @@ async def query_unifi_events(
             "camera": camera,
             "detection_type": detection_type,
             "event_type": event_type,
-            "min_score": min_score,
             "event_id": event_id,
         },
         "limit": result.limit,

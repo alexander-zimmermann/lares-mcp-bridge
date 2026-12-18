@@ -311,7 +311,6 @@ async def test_unifi_events_returns_all_in_window(db_pool: None) -> None:
         "time",
         "camera",
         "detection_type",
-        "score",
         "event_type",
         "value",
         "event_id",
@@ -333,13 +332,6 @@ async def test_unifi_events_filter_by_detection_type(db_pool: None) -> None:
     out = await domain_tools.query_unifi_events(f, t, detection_type="person")
     assert out["row_count"] == 10
     assert all(r["detection_type"] == "person" for r in out["rows"])
-
-
-async def test_unifi_events_min_score(db_pool: None) -> None:
-    f, t = _now_window()
-    out = await domain_tools.query_unifi_events(f, t, min_score=80)
-    assert out["row_count"] > 0
-    assert all(r["score"] >= 80 for r in out["rows"])
 
 
 async def test_unifi_events_filter_by_event_id(db_pool: None) -> None:
@@ -366,9 +358,3 @@ async def test_unifi_events_rejects_invalid_limit(db_pool: None) -> None:
     f, t = _now_window()
     with pytest.raises(ValueError, match="invalid_limit"):
         await domain_tools.query_unifi_events(f, t, limit=0)
-
-
-async def test_unifi_events_rejects_out_of_range_min_score(db_pool: None) -> None:
-    f, t = _now_window()
-    with pytest.raises(ValueError, match="invalid_min_score"):
-        await domain_tools.query_unifi_events(f, t, min_score=101)
