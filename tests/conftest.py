@@ -454,7 +454,6 @@ def _seed(conn: psycopg.Connection) -> None:
             event_type     TEXT,
             value          TEXT,
             event_id       TEXT,
-            event_link     TEXT,
             raw            JSONB
         )
         """
@@ -474,7 +473,6 @@ def _seed(conn: psycopg.Connection) -> None:
             (ARRAY['smartDetectZone','smartDetectLine','motion','smartDetectZone'])[1 + (i % 4)],
             CASE WHEN i % 4 = 3 THEN 'Alexander Zimmermann' ELSE NULL END,
             'evt-' || i,
-            'https://192.168.1.1/protect/events/event/evt-' || i,
             jsonb_build_object('seed', true, 'idx', i)
         FROM generate_series(0, 39) AS i
         """

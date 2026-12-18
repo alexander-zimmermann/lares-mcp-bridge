@@ -315,9 +315,8 @@ async def test_unifi_events_returns_all_in_window(db_pool: None) -> None:
         "event_type",
         "value",
         "event_id",
-        "event_link",
     }
-    assert expected <= sample.keys()
+    assert sample.keys() == expected
     # Rows are ordered most-recent first.
     assert out["rows"][0]["time"] >= out["rows"][-1]["time"]
 

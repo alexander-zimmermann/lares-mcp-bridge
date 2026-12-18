@@ -365,8 +365,8 @@ async def query_unifi_events(
 ) -> dict[str, Any]:
     """Recent UniFi Protect Alarm Manager events for security review.
 
-    Each row is one trigger published on ``unifi.events.<camera>.<detection_type>``
-    by node-RED and ingested into ``unifi_events`` by redpanda-connect.
+    Each row is one trigger that the redpanda-connect pipeline ``unifi_webhook``
+    publishes on ``unifi.events.<camera>.<detection_type>`` or ``unifi.geofence.trigger``.
 
     Predicates (all optional, AND-combined):
 
@@ -408,7 +408,7 @@ async def query_unifi_events(
 
     stmt = sql.SQL(
         """
-        SELECT time, camera, detection_type, score, event_type, value, event_id, event_link
+        SELECT time, camera, detection_type, score, event_type, value, event_id
         FROM unifi_events
         WHERE {where}
         ORDER BY time DESC
