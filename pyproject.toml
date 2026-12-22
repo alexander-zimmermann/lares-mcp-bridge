@@ -16,7 +16,7 @@ classifiers = [
     "Topic :: Home Automation",
 ]
 dependencies = [
-    "fastmcp>=4.2.10",
+    "fastmcp>=4.2.11",
     "uvicorn[standard]>=0.58.0",
     "psycopg[binary,pool]>=3.3.10",
     "pydantic>=2.14.4",
